@@ -26,16 +26,30 @@ The athlete links Training Hub from the chat client's connected-app settings. Th
 1. Set up a stable HTTPS origin for the test tunnel. Forward the entire origin, including OAuth metadata and callbacks, to `127.0.0.1:8000`. Preserve the external Host header and disable request/header logging at the proxy.
 2. Register a **Web application** in Google Auth Platform. Add the exact `https://<public-host>/auth/callback` to its authorized redirects. If the consent configuration is in testing, add the owner's Google account as a test user.
 3. Populate the vault items referenced in `.env.template`. The owner subject is the stable `sub` from the owner's Google identity. Use an identity token obtained in a trusted Google sign-in for that account to read this claim locally. Keep tokens and claims out of chat, tickets and online decoders. Store a random signing secret of at least 32 characters and a separate Fernet key (32 random bytes encoded as URL-safe base64) in the vault.
-4. Set `MCP_PUBLIC_URL` to the HTTPS origin. Set `MCP_CLIENT_REDIRECT_URIS` to a JSON array containing the exact HTTPS callbacks supplied by the intended chat clients. These addresses send the browser back to the chat client after linking. Set `MCP_OAUTH_STATE` to an absolute, service-owned mode-0700 directory outside the checkout. Preserve this directory and both vault keys across restarts.
-   For ChatGPT, allow `https://chatgpt.com/connector_platform_oauth_redirect`. Training Hub identifies its issuer on authorization callbacks (RFC 9207), so ChatGPT can use this stable address. In ChatGPT, select Dynamic Client Registration and keep the discovered `openid` scope. [ChatGPT OAuth callbacks](https://developers.openai.com/plugins/build/auth#redirect-url)
-5. For hosted acceptance, start the packaged service with synthetic data. Run the tunnel separately. The service listens on loopback.
+4. For a first run on macOS, create `.env.hosted` in the repository root next to `.env.template`. Start with just your tunnel’s HTTPS origin. If you already saved a Gemini redirect URI for this connector, keep it in the file.
 
-```sh
-GARMIN_SOURCE=synthetic op run --env-file=.env.template -- \
-  env -u OP_SERVICE_ACCOUNT_TOKEN uv run --locked training-hub-mcp serve
-```
+   ```sh
+   MCP_PUBLIC_URL='https://your-tunnel.example'
+   ```
 
-Add `https://<public-host>/mcp` in the chat client. Use ChatGPT for the first acceptance run, then repeat in the standalone Gemini web app under Settings → Connected Apps. Link the account, list the four Garmin tools and request readiness for **2000-01-02**. Expected synthetic values include 27,000 seconds of sleep and 125 active kcal. Restart the service with the same state and keys and repeat the call. Record pass/fail only. Close the test tunnel and remove its Google callback when finished.
+5. With the tunnel running, start the synthetic Training Hub server from the repository root:
+
+   ```sh
+   ./scripts/serve-hosted.sh
+   ```
+
+   The server is now reachable at `https://<public-host>/mcp`. The script always includes ChatGPT’s callback. In ChatGPT, choose **Dynamic Client Registration** and keep the discovered `openid` scope.
+
+6. **First time linking Gemini:** In Gemini’s Connected Apps settings, start adding a custom app and enter `https://<public-host>/mcp`. Expand **Additional settings** and choose **Copy redirect URI**. You can copy it while setup is still open. If Gemini already shows a redirect rejection, the same button is available there.
+7. Add a line to `.env.hosted` with the complete URL you just copied:
+
+   ```sh
+   GEMINI_REDIRECT_URI='https://oauth-redirect.googleusercontent.com/r/your-connector-id'
+   ```
+
+   In the server terminal, press **Ctrl+C** and run `./scripts/serve-hosted.sh` again with the tunnel still running. The script now adds all six Gemini callbacks to `MCP_CLIENT_REDIRECT_URIS`. Return to the open Gemini dialog, leave **Client ID** and **Client secret** empty, and choose **Next** to finish linking. On subsequent starts, the script reads the saved URL, loads credentials from 1Password using `.env.template`, and reuses the OAuth state at `~/Library/Application Support/training-hub-mcp/phase2/oauth`.
+
+For acceptance, test ChatGPT first, then the standalone Gemini web app. In each linked client, list the four Garmin tools and request readiness for **2000-01-02**. Expected synthetic values include 27,000 seconds of sleep and 125 active kcal. Restart the service with the same state and keys and repeat the call. Record pass/fail only. Close the test tunnel and remove its Google callback when finished.
 
 ## Garmin operator login
 
