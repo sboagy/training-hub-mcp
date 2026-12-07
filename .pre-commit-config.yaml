@@ -1,0 +1,56 @@
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: Scan candidate files for secrets
+        entry: bash scripts/scan-files.sh
+        language: system
+        types: [file]
+      - id: ruff
+        name: Ruff lint
+        entry: uv run --locked ruff check
+        language: system
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: Ruff format
+        entry: uv run --locked ruff format --check
+        language: system
+        types_or: [python, pyi]
+      - id: mypy
+        name: Strict mypy
+        entry: uv run --locked mypy --strict
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: pyright
+        name: Strict Pyright
+        entry: uv run --locked pyright --warnings
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: pytest
+        name: Pytest
+        entry: uv run --locked pytest
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: shellcheck
+        name: ShellCheck
+        entry: shellcheck --severity=style
+        language: system
+        types: [shell]
+      - id: shfmt
+        name: Shell formatting
+        entry: shfmt -d
+        language: system
+        types: [shell]
+      - id: yamllint
+        name: YAML lint
+        entry: uv run --locked yamllint --strict -d relaxed
+        language: system
+        types: [yaml]
+      - id: actionlint
+        name: GitHub Actions lint
+        entry: actionlint
+        language: system
+        files: ^\.github/workflows/.*\.ya?ml$

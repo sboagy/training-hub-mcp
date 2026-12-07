@@ -150,8 +150,8 @@ activemq-data/
 *.sage.py
 
 # Environments
-.env
-.envrc
+.env*
+!/.env.template
 .venv
 env/
 venv/
@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Provider sessions, health exports and SQLite state (including sidecars)
+.garth/
+.garminconnect/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+data/
+exports/
