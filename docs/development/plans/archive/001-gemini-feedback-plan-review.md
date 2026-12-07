@@ -1,0 +1,23 @@
+Review of Plan 001 (`docs/development/plans/001-initial-architecture-and-deployment.md`):
+
+Overall assessment: The security architecture, state-machine handoff design, systemd sandboxing, and acceptance criteria are strong and well-aligned with public-repo hygiene. However, there are a few factual corrections regarding live Stryd MCP capabilities, OAuth client requirements, and minor consistency details that should be updated before implementation:
+
+1. Factual Correction — Stryd Endurance MCP Already Supports Workout Creation & Edits
+   - In Section 4 ("Provider feasibility and timing" and Phase 3), the plan states: "As of December 7, 2026, Stryd documents its beta as read-only... Workout creation is blocked until Stryd MCP exposes a suitable tool."
+   - Live verification on the connected Stryd Endurance MCP server (`https://mcp.endurance.stryd.com/mcp`) confirms write tools ARE already live and authorized: `endurance_create_workout`, `endurance_update_workout`, `endurance_reschedule_workout`, `endurance_delete_workout`, and `endurance_pair_activity` (alongside `endurance_get_plan`, `query_training_data`, `get_training_object`, and `endurance_predict_race`).
+   - Note on Stryd write constraints: `endurance_update_workout` / `reschedule` / `delete` only work on standalone workouts (`from_plan: false`), not workouts locked inside a Stryd training plan (`from_plan: true`). Also, `endurance_create_workout` requires a mandatory `goal` string (single-sentence summary of user intent with zero PII/health data) and an optional `request_id` for idempotent retries—build `request_id` tracking directly into the Phase 3 SQLite state machine so timeout retries are idempotent.
+   - Update the plan to remove the false "read-only beta / blocked" assumption and reflect that Stryd workout creation is available immediately once the athlete cancels their locked Stryd training plan.
+
+2. Clarify Gemini & ChatGPT Custom MCP Authentication Requirements (Phase 2)
+   - Section 3 and Phase 2 specify full OAuth 2.1 with PKCE, protected-resource metadata, and dynamic client registration for hosted clients (standalone Gemini app and ChatGPT).
+   - Verify whether standing up and maintaining an external OAuth authorization server (e.g., Auth0/Cloudflare Access/Keycloak/self-hosted OAuth) is intentionally scoped into Phase 2, and explicitly name the OAuth provider/library to be used. If self-hosting OAuth is out of scope, note that FastMCP's built-in static Bearer token verifier works directly for MCP clients that support custom `Authorization: Bearer` headers, whereas full OAuth discovery/PKCE requires naming a concrete IdP in Phase 2 so Codex doesn't invent an ad-hoc OAuth server.
+
+3. `garminconnect` Version & Token Store Consistency
+   - Section 2 tree comment mentions `garminconnect 0.3 token store in the service state directory` (`GARMIN_TOKENSTORE` defaulting to `/var/lib/training-hub-mcp/garmin/`), while `.gitignore` references `.garth/`. Keep `.garth/` in `.gitignore` as defense-in-depth, and pin the exact `garminconnect` version in `pyproject.toml` (confirming `tokenstore` directory vs. `garth` file layout matches the pinned release).
+   - Also check `ProtectHome=yes` in `deploy/training-hub-mcp.service` (Phase 5): ensure `HOME=/var/lib/training-hub-mcp` (or `GARTH_HOME=/var/lib/training-hub-mcp/garmin`) is explicitly set in the systemd unit so underlying libraries (`garth`, `1password-cli`) never attempt to write config/cache files to `/root` or `/home/<user>` and fail under `ProtectHome=yes`.
+
+4. Cronometer 2FA Reality Check (Phase 4)
+   - Phase 4 mentions exercising Cronometer's "login/2FA flow" via the GWT-RPC wrapper. Most unofficial Cronometer GWT wrappers (`gocronometer` / Python ports) only support standard email + password login and fail if account-level 2FA is enabled. Note in Phase 4 that the feasibility test should verify whether Cronometer 2FA must remain disabled (with a strong unique password in 1Password) or whether session cookies can be imported manually.
+
+5. Minor Cleanup
+   - In Section 3 ("1Password Secret Injection"), `op run --env-file=/opt/training-hub-mcp/.env.template -- env -u OP_SERVICE_ACCOUNT_TOKEN <server-command>` is a great hardening touch to scrub the service account token from the child process environment; ensure the systemd unit also sets `WorkingDirectory=/opt/training-hub-mcp` and uses absolute paths for `op` and `.venv/bin/training-hub-mcp`.
