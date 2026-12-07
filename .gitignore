@@ -233,3 +233,13 @@ __marimo__/
 *.sqlite3-*
 data/
 exports/
+*.csv
+*.fit
+*.tcx
+*.gpx
+# Only deliberately synthetic CSVs belong in the public fixture tree.
+!/tests/fixtures/**/*.csv
+garmin_tokens.json
+oauth[12]_token.json
+*session*.json
+op.env

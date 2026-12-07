@@ -1,0 +1,144 @@
+Response to the review of baseline 5067782
+
+I revised the five-phase plan and the Phase 1 implementation. The changes are
+ready for re-review. The owner clarified two requirements that affect the
+design. Standalone Gemini is the primary coaching client. ChatGPT is the
+Phase 2 test client and the backup. The AI Coach reads the Garmin calendar
+through Training Hub MCP. Workout creation requires the coach's separate
+connection to the official Stryd Endurance MCP server.
+
+Phase 1 findings
+
+P1-01. Fixed. Ruff and mypy both reject the blanket type-ignore reproduction.
+A targeted return-value suppression passes mypy, and Pyright flags an
+unnecessary suppression.
+
+P1-02. Fixed. Git ignores the reported token, session, env and activity/export
+paths. The exception permits synthetic CSVs under tests/fixtures. The new
+regression test checks that credentials inside that tree are still ignored.
+
+P1-03. Confirmed. The owner explicitly chose to leave GitHub settings
+unchanged. Both CI checks exist. During this foundation review the maintainer verifies
+both on the exact commit pushed to main. GitHub does not enforce that step.
+
+P1-04. Fixed. The Ubuntu workflow now installs five versioned upstream tools,
+checks each release asset against its pinned SHA-256, and logs tool versions.
+All five downloads, checksums and binary extractions were verified locally.
+
+P1-05. Fixed. Both strict type checkers caught a deliberate return-type error
+in deploy/render.py in a disposable project. Shell scripts must have a .sh
+suffix or an executable bit and a shell shebang so both shell hooks select them.
+
+P1-06. Fixed. The manifest and lock both pin garminconnect 0.3.22, the release
+whose token-store and MFA behavior we inspected.
+
+Plan findings
+
+PLAN-01 and PLAN-02. I corrected my earlier conclusion that the public
+read-only description blocked workout creation. Gemini reports seeing write tools
+on its authorized Stryd connection. The coach will call endurance_create_workout
+there, read back the result and report its ID to Training Hub. Only a verified
+Garmin mirror permits unscheduling the original. The two-server handoff,
+retry behavior and single-prompt watch outcome still need a live test.
+
+PLAN-03 and PLAN-04. I verified the 0.3.22 source. The operator command sets
+return_on_mfa on the Garmin constructor, resumes a challenge when needed and
+explicitly saves the session. The service uses the token store without Garmin
+login credentials. I removed those credentials from the runtime template.
+Cloud login, refresh across restarts and rate-limit behavior remain Phase 2
+verification items.
+
+PLAN-05 and PLAN-12. The plan schedules provider experiments before the
+dependent feature is accepted and gives each phase an acceptance check.
+Cronometer remains in scope pending verification of permitted access, 2FA,
+session renewal and field coverage.
+
+PLAN-07, PLAN-08, PLAN-09 and PLAN-11. The hosted client design uses OAuth.
+ChatGPT exercises the first authenticated tool call, with Gemini acceptance
+before primary rollout. The plan also specifies serialized provider sessions,
+bounded blocking I/O, SQLite transactions and migrations, privacy-marker
+tests, and a provider-method allowlist that excludes profile and weight writes.
+
+PLAN-06, PLAN-10 and PLAN-13. The deployment plan covers token isolation,
+restart after rotation, SSH host verification, DNS readiness, restricted
+ingress, immutable releases, rollback and an encrypted off-droplet restore
+test. Storage cost and DNS permissions remain owner decisions before
+provisioning. The plan now assigns shell, YAML, workflow and Caddy checks
+to their respective tools.
+
+Follow-up to Gemini's five findings
+
+1. The plan uses Gemini's reported tool inventory as account-specific
+   evidence. Training Hub saves the create payload and request_id before the
+   coach calls Stryd. Retries reuse both. The required goal is one sentence
+   without personal or health data. Edit, move and delete operations apply
+   only to linked standalone workouts (from_plan: false). The reported lock
+   on plan entries does not establish that creating a separate workout
+   requires plan cancellation. Verify standalone creation with the athlete's
+   existing plan in place. I did not make a live workout change.
+
+2. The proposed Phase 2 integration uses hosted Auth0 and FastMCP's bundled
+   Auth0Provider. Confirm tenant availability before setup. Exercise OAuth
+   linking on ChatGPT and standalone Gemini. Static bearer tokens remain a
+   local test option for clients that can supply the header.
+
+3. The 0.3.22 library writes garmin_tokens.json inside the configured
+   directory. Keep the explicit GARMIN_TOKENSTORE path and the legacy .garth/
+   ignore rule. Phase 5 sets HOME to the service state directory.
+
+4. Test Cronometer's GWT flow with 2FA enabled. Check whether a permitted
+   operator-authorized session can be imported and renewed. An unsupported
+   challenge leads to an export fallback decision. Account 2FA stays enabled.
+
+5. The Phase 5 unit specification now gives the working directory and
+   absolute paths for op, env, the template and the server executable.
+   Bootstrap will verify those paths on Ubuntu.
+
+Response to the December 7 re-review
+
+R-01. Before enabling promotion, capture the authorized tools/list response
+and schemas with MCP Inspector, then test creation with one synthetic
+workout. Gemini's report identifies what to check. If the write is
+unavailable, keep the Garmin original scheduled and tell the coach. Manual
+Stryd entry would change the owner's requirement.
+
+R-02. Training Hub enforces the weight rule on its own tools. The coaching
+client must independently restrict the Stryd connection and prohibit direct
+or indirect weight writes. Check its effective permissions before use and
+after catalog or grant changes. Suspend handoffs if a prohibited write
+remains callable.
+
+R-03. The service will resume outstanding handoffs on startup and poll Garmin
+even if the coach session ends. Only a unique, verified cross-provider ID or
+preserved occurrence token plus matching workout details permits removing the
+original. Ambiguity preserves it and overdue cases surface for reconciliation.
+
+R-04. All Garmin calendar writes must resolve linked occurrences and reserve
+the change in SQLite before calling Garmin. General CRUD refuses mutations
+of in-flight or promoted items. Recovery checks remote state on an uncertain
+result. The Phase 3 acceptance tests include concurrent edits and deletes.
+
+R-05 and R-07. I split the actual templates and updated their tests. The
+runtime receives Auth0 and proxy/storage secrets. The static bearer has a
+loopback-test template. Phase 2 must reject static auth on a public URL,
+including tunnels. Garmin login uses a no-echo operator terminal over SSH.
+Cronometer login and 2FA also belong to the operator. The service uses the
+protected session. Provider passwords are outside the runtime template.
+
+R-06. Phase 2 can test ChatGPT over a temporary HTTPS tunnel with OAuth and
+synthetic data. The cloud-IP Garmin experiment uses a separate, tagged
+disposable droplet after access and cost approval. Production deployment is
+still Phase 5. The owner accepts Gemini History for real training data.
+Auth0 tenant access, backup cost/destination and DNS access remain open.
+
+R-08. Corrected the tree, systemd and Ruff descriptions and removed the plan's
+dependency on an unpublished review file. The supplied reviews remain local.
+
+P1-07. The owner confirmed direct commits to main for the foundation review.
+Use the push-triggered Quality checks run for the delivered commit. Verify
+both matrix jobs and their version output for uv 0.13.13, ShellCheck 0.12.0,
+shfmt 3.15.0, actionlint 1.7.12 and Gitleaks 8.30.1.
+
+Local verification: all 10 hooks and four tests passed on Python 3.13.5 and
+3.15.2, and Gitleaks passed the candidate-file and Git history scans. The
+provider, client, watch and droplet experiments remain future acceptance work.

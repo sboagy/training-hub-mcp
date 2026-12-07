@@ -19,10 +19,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install quality tools
+        run: bash scripts/install-ci-tools.sh
+      - name: Report quality tool versions
         run: |
-          /home/linuxbrew/.linuxbrew/bin/brew install \
-            uv shellcheck shfmt actionlint gitleaks
-          echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+          uv --version
+          shellcheck --version
+          shfmt --version
+          actionlint -version
+          gitleaks version
       - name: Install Python and locked dependencies
         run: |
           uv python install "$UV_PYTHON"

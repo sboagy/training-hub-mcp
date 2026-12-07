@@ -9,7 +9,7 @@ description = "An MCP server for multi-sport training and nutrition."
 requires-python = ">=3.13"
 dependencies = [
     "fastmcp>=3,<4",
-    "garminconnect>=0.2",
+    "garminconnect==0.3.22",
     "pydantic>=2,<3",
     "pydantic-settings>=2,<3",
 ]
@@ -35,21 +35,25 @@ target-version = "py313"
 line-length = 88
 
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "B", "S", "UP", "ANN", "ASYNC", "RUF"]
+select = ["E", "W", "F", "I", "B", "S", "UP", "ANN", "ASYNC", "PGH", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["S101"]  # pytest assertions
 
 [tool.mypy]
 python_version = "3.13"
-files = ["src", "tests"]
+files = ["."]
+exclude_gitignore = true
+enable_error_code = ["ignore-without-code"]
 strict = true
 warn_unreachable = true
 
 [tool.pyright]
 pythonVersion = "3.13"
 typeCheckingMode = "strict"
-include = ["src", "tests"]
+include = ["."]
+exclude = ["**/.*", "**/__pycache__", "**/node_modules", "build", "dist"]
+reportUnnecessaryTypeIgnoreComment = "error"
 extraPaths = ["src"]
 
 [tool.pytest.ini_options]

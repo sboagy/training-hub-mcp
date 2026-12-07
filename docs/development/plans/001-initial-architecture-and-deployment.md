@@ -4,7 +4,9 @@
 Build a unified, security-hardened MCP server (`training-hub-mcp`) running on the latest stable Python runtime (Python 3.13+) and deployed to a DigitalOcean Ubuntu droplet. It serves as the primary multi-sport command center and nutrition/readiness bridge for an AI endurance coach, coordinating:
 1. **Garmin Connect (`python-garminconnect`):** Master multi-sport workout calendar (runs, cycling, strength), multi-sport activity telemetry, daily active expenditure, HRV, sleep, resting HR, and scale biometrics.
 2. **Cronometer (GWT web export wrapper):** Daily calorie intake, macronutrients (protein/carbs/fat/fiber), and logged biometrics.
-3. **Stryd Rolling-Window Handoff State (SQLite):** Local state tracking to support a 14-day rolling handoff of running workouts from the master Garmin calendar into Stryd (avoiding duplicate watch workout prompts while keeping a full multi-month multi-sport view in Garmin).
+3. **Stryd calendar:** The AI Coach reads eligible Garmin runs through Training Hub MCP. The required destination for workout creation is Stryd’s official Endurance MCP server, connected separately in the coaching client. Training Hub tracks the 14-day handoff in SQLite and verifies the returning Garmin calendar entry.
+
+The primary coaching client is the standalone Gemini app (web/mobile). ChatGPT is the Phase 2 test client and the backup coaching client.
 
 **CRITICAL DOMAIN INVARIANT:** Never expose or invoke any tool or logic that alters the athlete's configured weight in Stryd. Stryd weight must remain a static baseline so Critical Power (CP) stays on a single longitudinal scale.
 
@@ -18,7 +20,7 @@ training-hub-mcp/
 ├── .github/
 │   ├── copilot-instructions.md   # Global behavioral guardrails, anti-looping, security & hygiene rules
 │   └── workflows/
-│       └── ci.yml                # Strict CI: ruff, mypy/pyright, pytest, shellcheck, yamllint, gitleaks
+│       └── ci.yml                # Runs all repository hooks and scans Git history
 ├── AGENTS.md                     # Domain logic, Python 3.13+ conventions, MCP schemas, validation gates
 ├── docs/
 │   └── development/
@@ -27,11 +29,11 @@ training-hub-mcp/
 ├── src/
 │   └── training_hub_mcp/
 │       ├── __init__.py
-│       ├── server.py             # FastMCP entrypoint (Streamable HTTP + Bearer token auth)
+│       ├── server.py             # FastMCP entrypoint (Streamable HTTP with hosted OAuth)
 │       ├── config.py             # Pydantic Settings loading strictly from env vars
 │       ├── state.py              # SQLite state store (/var/lib/training-hub-mcp/state.db)
 │       ├── adapters/
-│       │   ├── garmin.py         # python-garminconnect + persistent ~/.garth OAuth dir
+│       │   ├── garmin.py         # garminconnect 0.3.22 token store in the service state directory
 │       │   └── cronometer.py     # Cronometer GWT-RPC session & CSV export parser
 │       └── tools/
 │           ├── readiness.py      # Sleep, HRV, RHR, daily active expenditure, body comp
@@ -43,33 +45,33 @@ training-hub-mcp/
 │   └── fixtures/                 # Sanitized, synthetic payloads only (no real user data)
 ├── deploy/
 │   ├── Caddyfile                 # Automatic TLS reverse proxy -> 127.0.0.1:8000
-│   ├── training-hub-mcp.service  # Hardened systemd unit using `op run --env-file=.env.template`
+│   ├── training-hub-mcp.service  # Hardened systemd unit with runtime-only 1Password injection
 │   └── bootstrap-droplet.sh      # Idempotent Ubuntu setup script (validated by shellcheck)
 ├── .env.template                 # 1Password `op://` secret references ONLY
 ├── .gitignore                    # Hardened rules blocking .env*, .garth/, *.db, data/, exports/
-├── .pre-commit-config.yaml       # gitleaks, ruff, mypy, shellcheck, yamllint
+├── .pre-commit-config.yaml       # Python, shell, YAML, workflow and secret checks
 └── pyproject.toml                # uv/hatchling build, strict mypy/pyright, ruff, pytest config
 ```
 
 ---
 
 ## 3. Quality, Typechecking & Security Standards
-All code, scripts, and infrastructure configs must pass strict automated checks before any PR merge (squash-merge workflow):
+During the foundation review, commit directly to `main` and verify both hosted Python jobs on the exact pushed SHA. The maintainer performs this check under the current branch settings. The owner will decide when to switch to the PR workflow.
 
 ### Python (3.13+)
 * **Dependency Management:** `uv` with pinned `uv.lock`.
 * **Typing:** Strict static typing enforced via `mypy --strict` and `pyright` (strict mode). No `Any` escape hatches without explicit justification; all external API responses validated into `pydantic` v2 models at the adapter boundary.
-* **Linting & Formatting:** `ruff check` (all standard rules + `S` bandit security rules, `I` isort, `UP` pyupgrade, `ANN` annotations, `ASYNC`, `RUF`) and `ruff format --check`.
+* **Linting & Formatting:** `ruff check` (all standard rules + `S` bandit security rules, `I` isort, `UP` pyupgrade, `ANN` annotations, `ASYNC`, `PGH`, `RUF`) and `ruff format --check`.
 * **Testing:** `pytest` with `pytest-asyncio` and `respx`/`pytest-mock`; 100% synthetic fixtures.
 
 ### Shell & YAML Validation
-* **Shell Scripts (`deploy/*.sh`):** Must begin with `set -euo pipefail`, quote all variable expansions, and pass `shellcheck --severity=style` and `shfmt -d`.
-* **YAML & Infra (`ci.yml`, `.pre-commit-config.yaml`, `Caddyfile`):** Must pass `yamllint -d relaxed` and `actionlint` (for GitHub Actions).
+* **Shell scripts:** Use a Bash shebang followed by `set -euo pipefail`, quote expansions, and pass `shellcheck --severity=style` and `shfmt -d`. Use a `.sh` extension or an executable file with a shell shebang.
+* **Configuration:** Check YAML with `yamllint --strict -d relaxed` and workflows with `actionlint`. In Phase 5, check the Caddyfile with `caddy fmt --diff` and `caddy validate --adapter caddyfile --config deploy/Caddyfile`.
 
 ### Security & Secret Hygiene (Public Repo Guardrails)
-* **1Password Secret Injection:** `.env.template` contains only `op://Training-Hub-MCP/<item>/<field>` references. Production runtime executes via `op run --env-file=/opt/training-hub-mcp/.env.template -- ...` backed by a scoped `OP_SERVICE_ACCOUNT_TOKEN` in a `chmod 600` root-owned systemd environment file (`/etc/training-hub-mcp/op.env`).
-* **Endpoint Auth & Transport:** MCP server binds to `127.0.0.1:8000` using FastMCP Streamable HTTP (`/mcp`), fronted by Caddy over HTTPS, and enforces constant-time comparison (`hmac.compare_digest`) on `Authorization: Bearer <MCP_BEARER_TOKEN>`.
-* **Session & State Persistence:** `~/.garth` OAuth tokens and SQLite sync state live outside the git repository in `/var/lib/training-hub-mcp/` (`chmod 700`).
+* **1Password Secret Injection:** The runtime template contains only `op://Training-Hub-MCP/<item>/<field>` references. systemd reads the root-owned mode-0600 `/etc/training-hub-mcp/op.env`. Use the absolute ExecStart command specified in Phase 5. Scope the service account to read-only access to runtime secrets. The runtime template supplies the Auth0 client secret, proxy signing key and storage encryption key. Keep provisioning credentials and both providers’ password-login credentials in operator-only storage. Restart after rotating injected secrets and verify the client can reconnect. Startup requires access to 1Password.
+* **Endpoint Auth & Transport:** FastMCP serves Streamable HTTP at `127.0.0.1:8000/mcp` behind Caddy HTTPS. Use OAuth for the hosted clients. For a local static-bearer test profile, compare the supplied token with `hmac.compare_digest`. The loopback-only test profile uses `tests/local-bearer.env.template`. In Phase 2, reject static-token mode at startup if a public URL/host is configured or the bind address is not loopback. The tunnel and production profiles always require OAuth.
+* **Session & State Persistence:** Use the service-owned mode-0700 directory `/var/lib/training-hub-mcp/` for Garmin and Cronometer sessions and `state.db`. Protect token files with mode 0600.
 * **Leak Prevention:** `gitleaks` configured in `.pre-commit-config.yaml` and GitHub Actions CI.
 
 ---
@@ -79,30 +81,57 @@ All code, scripts, and infrastructure configs must pass strict automated checks 
 ### Phase 1: Governance, Tooling & CI Foundation (PR #1)
 * Harden `.gitignore` and create `.env.template`.
 * Author `.github/copilot-instructions.md` and `AGENTS.md`.
-* Configure `pyproject.toml`, `.pre-commit-config.yaml`, and `.github/workflows/ci.yml` (`ruff`, `mypy --strict`, `pyright`, `pytest`, `shellcheck`, `yamllint`, `actionlint`, `gitleaks`).
+* Configure Ruff lint/format, strict mypy and Pyright, pytest, ShellCheck, shfmt, yamllint, actionlint and Gitleaks. Run the same hooks locally and in CI.
 * Verify all CI checks pass on an empty/skeleton package before writing adapters.
 
+### Provider feasibility and timing
+
+Before adapter work, verify account eligibility for custom apps in Gemini and ChatGPT and schedule the following experiments. Gemini custom apps require History on. The owner accepts that setting for real training data in Gemini. Use synthetic data for client acceptance. [Gemini custom app requirements](https://support.google.com/gemini/answer/17209137)
+
+Use synthetic test workouts where possible. Keep live credentials, IDs and health records outside the repository. Record only observed behavior, field names and pass/fail results.
+
+* **Phase 2 client acceptance:** Expose the loopback test service through a temporary HTTPS tunnel with a stable hostname for the test. Configure that origin as FastMCP’s public URL, allowed host and Auth0 callback base. Serve discovery, OAuth callbacks and `/mcp` through the tunnel, using synthetic provider data. Close the tunnel and retire its callback after the client check.
+* **Phase 2 Garmin acceptance:** With owner-approved spend and access, script a tagged disposable DigitalOcean Ubuntu droplet for the cloud-IP login and multi-day refresh test. Restrict access to operator SSH. Exercise one operator login and restart with only saved tokens. Clean up the test host and its sessions when the experiment finishes unless the owner explicitly adopts it. Record a blocked cloud test separately from passing client or fixture tests.
+* **Before enabling Stryd handoffs**, use an authenticated MCP Inspector session to capture the complete, paginated `tools/list` response and input schemas on the official Stryd MCP connection at `https://mcp.endurance.stryd.com/mcp`. Gemini reports observing `endurance_create_workout`, `endurance_update_workout`, `endurance_reschedule_workout`, `endurance_delete_workout` and `endurance_pair_activity`. The public help page still describes a read-only beta. Record the check date, tool names, argument constraints and granted capabilities, omitting account-specific values. Discovery establishes advertised capabilities. Verify permission to create with a synthetic workout. If discovery or permission fails, leave the Garmin original scheduled and surface the blocked handoff to the coach. The athlete has requested coach-driven creation through Stryd MCP. [Stryd MCP documentation](https://help.stryd.com/en/articles/17993725-stryd-mcp-explore-your-stryd-data-with-ai-si)
+* **Weight invariant on the external connection:** Training Hub controls its own tool surface. In the coaching client, explicitly forbid all Stryd profile, preference and athlete-weight writes and enable only the reviewed tools required for this workflow. Inspect the effective tool list before enabling handoffs and after catalog, permission or connection changes. If a prohibited write is callable and cannot be disabled individually or through scopes, suspend use of that connection for handoffs. Confirm that workout creation remains callable and weight-changing operations are inaccessible.
+* With create access confirmed, have the coach create one synthetic standalone Garmin-derived workout through Stryd MCP and read it back with the athlete’s existing plan in place. Record any actual account-level conflict before considering a plan change. Verify the date, steps, repeats, power targets and identifiers. Observe the Garmin mirror, sync latency, edits, activity linkage and watch prompts. Test how to find the workout after a lost response. Confirm the owner’s Stryd weight-sync settings independently. [Stryd workout sync guide](https://help.stryd.com/en/articles/8538812-getting-started-stryd-zones-update-workout-import-for-garmin-watches)
+* **Before Phase 4**, test the GWT export adapter with account 2FA enabled. Verify whether it can complete the challenge, or resume an operator-authorized session if Cronometer permits session import. Test expiry and renewal before relying on either route. If access is password-only, retain 2FA and evaluate Cronometer’s own CSV export or the fields available through Garmin with the owner. [Cronometer account and export settings](https://support.cronometer.com/hc/en-us/articles/360018760151-Account-Settings)
+
 ### Phase 2: Core MCP Server & Garmin Adapter (PR #2)
-* Implement `FastMCP` server with Bearer token middleware and `Pydantic` configuration.
-* Build `GarminAdapter` wrapping `python-garminconnect` with persistent `GARTH_HOME` token storage and clean error mapping (explicit MFA/token-expiry handling without leaking credentials in logs).
+* Use stateless FastMCP Streamable HTTP and allow the public host behind Caddy. The proposed Phase 2 provider is hosted Auth0 with FastMCP’s bundled `Auth0Provider`. Scope the work to tenant/application configuration and the FastMCP integration. Confirm tenant availability with the owner before provisioning. Use the SDK’s client-registration support, allowlist the Gemini and ChatGPT callback URIs, and register the proxy callback with Auth0. Keep proxy signing keys in 1Password and persist protected OAuth state across restarts. Publish MCP protected-resource metadata, support authorization code with PKCE and the clients' redirect/registration requirements, and validate issuer, audience, expiry, scopes and the authorized athlete identity. Restrict future calendar writes to a separate write scope. Verify token rejection, the bearer challenge and reconnection after restart. [FastMCP Auth0 integration](https://gofastmcp.com/docs/integrations/auth0) · [Gemini custom apps](https://support.google.com/gemini/answer/17209137) · [ChatGPT custom MCP authentication](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+* Pin `garminconnect==0.3.22` and define a typed `GARMIN_TOKENSTORE` directory defaulting to `/var/lib/training-hub-mcp/garmin/`. The service uses `Garmin().login(tokenstore=...)` with saved tokens. Missing, expired or rejected credentials return `reauth_required`. Respect rate limits and back off on transient failures. Never retry a password login from an MCP request.
+* Provide an operator-only `training-hub-mcp garmin-login` command. Run as the service user with the runtime stopped during credential replacement. For a remote login, open a trusted SSH terminal as the operator and run the command as the service user. Prompt interactively for the identifier, password and MFA with echo disabled. Keep secrets out of shell commands, process arguments, diagnostic output and the service environment. Construct `Garmin(..., return_on_mfa=True)`, call `login`, and call `resume_login(state, code)` if challenged. Keep challenge state in memory. After success use `client.dump(tokenstore)` and verify a fresh credential-free client can reload `garmin_tokens.json`. On failure preserve any usable session.
+* Run one server worker. Dispatch synchronous provider I/O to bounded worker threads, serialize access to each provider session and apply timeouts and rate-limit backoff. Limit the Garmin adapter to named provider methods for the exposed tools. Forbid profile and weight writes, including indirect writes from body-composition readings. A strength exercise's load is a separate field.
+* Return typed, selected fields and fixed error codes. Set Pydantic's `hide_input_in_errors=True` and keep validation details and raw exceptions out of client errors. Suppress provider log records containing request or account data, including warnings. Exercise both client and log output with a synthetic privacy marker.
 * Implement initial tools:
   * `garmin_get_daily_readiness(date_ymd)` (sleep, HRV, resting HR, Body Battery, active calories)
   * `garmin_list_activities(start_date, end_date, sport_type)`
   * `garmin_get_activity_details(activity_id)`
   * `garmin_get_body_composition(start_date, end_date)`
+* **Acceptance:** Use ChatGPT to link the account, initialize, discover tools and invoke a read-only tool over HTTPS. Confirm that the standalone Gemini app can run the same flow before primary-client rollout. Unauthenticated requests return 401 and unexpected hosts are rejected. Verify that a public host or tunnel URL plus local static-token mode fails settings validation before listening, even if the socket binds to loopback. Offline tests cover all four tools, successful session reuse, MFA, expiration, 429 backoff, concurrent reads, absence of weight/profile writes, and absence of the marker from errors and logs.
 
 ### Phase 3: Garmin Calendar CRUD & Rolling Stryd Handoff State (PR #3)
 * Implement Garmin workout creation, scheduling, listing, and deletion tools:
   * `garmin_get_calendar(start_date, end_date)`
   * `garmin_create_and_schedule_workout(date_ymd, workout_spec)`
   * `garmin_delete_scheduled_workout(schedule_id)`
-* Implement SQLite state store (`state.py`) tracking master calendar items vs. items promoted to Stryd (`pending_garmin`, `promoted_to_stryd`, `completed`) so an AI coach can cleanly execute a 14-day rolling promotion window without duplicate watch workouts.
+  * Edit the existing workout with `update_workout` and move its existing schedule with `reschedule_workout`. Unscheduling removes only the schedule entry and retains the template. Check whether a template is shared before editing it.
+* Route all Garmin calendar mutations through a common occurrence lookup covering original IDs, mirror IDs and shared templates. In a short SQLite transaction, check state/version and reserve the mutation before provider I/O. Reject edits, moves and deletes affecting a `promoting` or `promoted_to_stryd` occurrence through general CRUD. Use the handoff reconciliation path for those changes. Finalize by version after the provider responds, and reconcile uncertain outcomes before accepting another mutation.
+* Give each planned occurrence a local ID. Persist the original workout ID, schedule ID, current date, mirror IDs and activity link. A template can be scheduled more than once. Keep occurrence identity in SQLite and its backups. Offer candidates from today through today + 13 days in the athlete's configured IANA time zone.
+* **Prepare in Training Hub MCP.** Validate the Garmin workout and eligibility. In one SQLite transaction, move `pending_garmin` to `promoting` and save the exact create payload and a unique opaque `request_id` for this creation attempt. Return these to the coach. Repeated preparation for the same in-flight handoff returns the saved payload and ID, including after a restart.
+* **Create through Stryd MCP.** The AI Coach calls `endurance_create_workout` on its separate Stryd connection. Pass the stored `request_id` and a required, single-sentence `goal` free of identifying or health data, such as “Schedule the selected calendar workout.” Reject unsupported conversions before sending. After a timeout, reconcile the existing workout and reuse the same ID and payload for a retry within the verified idempotency window. If access is denied or the outcome remains ambiguous, keep the original scheduled.
+* **Confirm in Training Hub MCP.** The coach reads back the standalone workout, verifies date, steps and power targets, and reports its Stryd ID against the local occurrence. Confirmation can wake the server-side reconciler immediately. A periodic task in the single service worker also resumes outstanding handoffs on startup and polls Garmin independently of the coach. Only this reconciliation path may unschedule the original during promotion. Re-read the calendar before marking the occurrence `promoted_to_stryd`. Exclude linked mirrors from future candidates. Before an update, reschedule or delete, verify the Stryd ID belongs to this occurrence and `from_plan` is false. Preserve plan-owned workouts and surface conflicts for reconciliation. Cancelling a Stryd plan is a separate athlete decision.
+* **Match mirrors and recover interrupted sessions.** In the live sync experiment, test whether an opaque occurrence token carried in a Stryd title or description survives the round trip. Persist it before creation. Require a distinct Stryd-origin Garmin schedule with a unique exact token match (or a provider cross-ID verified in the experiment) and compatible date and workout structure. A title, date or coach assertion alone cannot authorize unscheduling. For zero or multiple matches, preserve the original and expose a stale-handoff status after a configured sync deadline. Recheck identity and state before the remote call, then verify the calendar. After a timeout, check whether the original was already unscheduled before retrying. If no reliable identity survives, keep automatic unscheduling disabled.
+* Provide Training Hub MCP tools to list due items, prepare an occurrence, record the Stryd outcome and reconcile against Garmin. Re-read remote state after timeouts or crashes before retrying. Use compare-and-set transitions, handle edits on either calendar, and track `cancelled`, `missed` and `completed`. Determine completion from verified activity linkage or explicit owner confirmation.
+* Use versioned SQLite migrations, transactions, WAL and a bounded busy timeout. **Acceptance:** Simulate a lost response after Stryd creates the workout, restart Training Hub and verify that a retry uses the original `request_id` and produces one workout. End the coach session immediately after creation, delay the mirror, and verify that the periodic reconciler completes exactly once. Test missing and ambiguous mirrors, stale handoffs and racing general calendar edits or deletes. Cover duplicate scans, unavailable writes, plan-owned workouts, cancellations and local-date/DST boundaries. Verify the idempotency behavior and single watch prompt with a synthetic standalone workout before enabling automatic unscheduling.
 
 ### Phase 4: Cronometer Adapter & Nutrition Tools (PR #4)
 * Implement `CronometerAdapter` handling GWT-RPC login/nonce session management and daily nutrition / servings CSV parsing into typed Pydantic models.
+* Keep the session under `/var/lib/training-hub-mcp/cronometer/`. An operator completes sign-in or permitted session import. The running service uses only that session. Store it in a service-owned mode-0600 file. Request operator reauthentication on a challenge or session expiry. Map unexpected GWT/CSV format changes to `provider_unavailable`. Preserve missing values distinctly from zero.
 * Implement tools:
   * `cronometer_get_daily_nutrition(start_date, end_date)` (kcal, protein_g, carbs_g, fat_g, fiber_g)
   * `cronometer_get_biometrics(start_date, end_date)`
+* **Acceptance:** Synthetic CSV contracts cover units, missing fields and changed headers. Expired sessions, two-factor challenges and protocol drift produce safe typed failures. Verify field coverage in the feasibility experiment before relying on this data for coaching.
 
 ### Phase 5: DigitalOcean Deployment & Smoke Verification (PR #5)
 * Write idempotent `deploy/bootstrap-droplet.sh`, `deploy/Caddyfile`, and hardened `deploy/training-hub-mcp.service` (systemd sandboxing: `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `ReadWritePaths=/var/lib/training-hub-mcp`).
@@ -110,3 +139,8 @@ All code, scripts, and infrastructure configs must pass strict automated checks 
 * Inject the DigitalOcean API token from 1Password on the machine running the deployment. Keep it outside the runtime service account’s vault access.
 * Automate DNS setup when the deployment has access to the authoritative DNS provider. Identify any required DNS or account authorization up front. During initial Garmin sign-in, prompt for MFA only if the provider requires it.
 * Finish by verifying the public HTTPS endpoint rejects unauthenticated requests and an authenticated MCP client can initialize and list tools.
+* Run deployment from the operator machine with `op`, `doctl` and SSH. Check the domain, DNS permissions, DigitalOcean token, public key, runtime service account and client configuration up front. Account setup, granting vault/DNS access and answering provider MFA challenges may require the owner. Confirm backup costs and the IP/DNS strategy before provisioning.
+* Identify the droplet by project and deployment tag, verify the ID on reuse and stop on ambiguous matches. Verify the SSH host fingerprint over a trusted channel. Restrict SSH to operator access, expose HTTP(S) for Caddy, and wait for DNS to resolve to the intended address before certificate issuance.
+* Install the pinned interpreter with uv and the selected immutable Git revision with `uv sync --locked --no-dev`. Run as a dedicated non-root user with `StateDirectory=training-hub-mcp`, `StateDirectoryMode=0700`, and `Environment=HOME=/var/lib/training-hub-mcp` so CLI config remains writable with `ProtectHome=yes`. Set `WorkingDirectory=/opt/training-hub-mcp` and `ExecStart=/usr/bin/op run --env-file=/opt/training-hub-mcp/.env.template -- /usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN /opt/training-hub-mcp/.venv/bin/training-hub-mcp`. Have bootstrap verify the installed executable paths before starting the unit. Keep Caddy access logging disabled unless redaction is tested.
+* Before migration, stop the service and take an encrypted, access-controlled off-droplet backup of the SQLite state and sessions. Retain the previous release. Restore the matching backup if rollback crosses an incompatible migration. Rehearse restoring to an empty state directory before production use.
+* **Acceptance:** Rerun deployment on the same droplet, exercise rollback and restore, and check service UID, state and token permissions, absence of `OP_SERVICE_ACCOUNT_TOKEN` in the server environment (boolean check only), and external inaccessibility of port 8000. After a restart, verify account linking and an authenticated read from the standalone Gemini app, then verify ChatGPT as the backup.
