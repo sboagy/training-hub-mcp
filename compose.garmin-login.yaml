@@ -1,0 +1,22 @@
+# One-shot operator login against the selected Docker host.
+services:
+  login:
+    build: .
+    image: ${GARMIN_LOGIN_IMAGE:-training-hub-mcp:local-garmin}
+    command: [garmin-login]
+    network_mode: bridge
+    user: "${LOGIN_UID:?}:${LOGIN_GID:?}"
+    environment:
+      GARMIN_LOGIN_SECRETS_DIR: /run/secrets
+    volumes:
+      - type: bind
+        source: ${GARMIN_TOKENSTORE:?}
+        target: /var/lib/training-hub-mcp/garmin
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    secrets: [username, password]
+secrets:
+  username:
+    environment: GARMIN_LOGIN_USERNAME
+  password:
+    environment: GARMIN_LOGIN_PASSWORD

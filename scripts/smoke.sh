@@ -7,13 +7,23 @@ export MCP_SMOKE_PUBLIC_KEY="$scratch/issuer.pem"
 export MCP_SMOKE_PORT="${MCP_SMOKE_PORT:-8000}"
 project="training-hub-smoke-$$"
 compose=(docker compose --project-name "$project")
+start=(up --build -d)
+if [[ -n ${MCP_SMOKE_IMAGE:-} ]]; then
+	cat >"$scratch/image.yaml" <<'YAML'
+services:
+  hub:
+    image: ${MCP_SMOKE_IMAGE:?}
+YAML
+	compose+=(-f compose.yaml -f "$scratch/image.yaml")
+	start=(up --no-build --pull never -d)
+fi
 cleanup() {
 	"${compose[@]}" down --volumes --remove-orphans --rmi local
 	rm -rf -- "$scratch"
 }
 trap cleanup EXIT
 uv run --locked python tests/smoke/client.py issue "$scratch"
-"${compose[@]}" up --build -d
+"${compose[@]}" "${start[@]}"
 origin="http://127.0.0.1:$MCP_SMOKE_PORT"
 probe() {
 	for ((i = 0; i < 60; i++)); do

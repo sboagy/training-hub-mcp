@@ -7,16 +7,25 @@ import pytest
 from training_hub_mcp import login
 
 
+@pytest.mark.parametrize("mounted", [True, False])
 @pytest.mark.parametrize("can_verify", [True, False])
 def test_interactive_mfa_and_atomic_replacement(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, can_verify: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, can_verify: bool, mounted: bool
 ) -> None:
     target = tmp_path / "garmin_tokens.json"
     target.write_text("old fixture")
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr(
-        login, "getpass", Mock(side_effect=["example", "fixture", "code"])
+    if mounted:
+        monkeypatch.setenv("GARMIN_LOGIN_SECRETS_DIR", str(tmp_path))
+        (tmp_path / "username").write_text("example")
+        (tmp_path / "password").write_text(" fixture ")
+    else:
+        monkeypatch.delenv("GARMIN_LOGIN_SECRETS_DIR", raising=False)
+    prompts = Mock(
+        side_effect=["code"] if mounted else ["example", " fixture ", "code"]
     )
+    monkeypatch.setattr(login, "getpass", prompts)
+    initial_files = set(tmp_path.iterdir())
     ctor = Mock()
     monkeypatch.setattr(login, "Garmin", ctor)
     client = ctor.return_value
@@ -42,7 +51,12 @@ def test_interactive_mfa_and_atomic_replacement(
         with pytest.raises(ValueError, match="fixture failure"):
             login.garmin_login(tmp_path)
         assert target.read_text() == "old fixture"
-    assert list(tmp_path.iterdir()) == [target]
+    assert set(tmp_path.iterdir()) == initial_files
+    ctor.assert_called_once_with(
+        "example", " fixture ", return_on_mfa=True, retry_attempts=0
+    )
+    if mounted:
+        prompts.assert_called_once_with("\aGarmin MFA code: ")
     client.resume_login.assert_called_once_with({"session": "synthetic"}, "code")
 
 
@@ -54,4 +68,18 @@ def test_noninteractive_login_never_prompts(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     with pytest.raises(ValueError, match="Interactive terminal"):
         login.garmin_login(tmp_path)
+    prompt.assert_not_called()
+
+
+def test_empty_mounted_password_never_prompts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "username").write_text("fixture-user")
+    (tmp_path / "password").write_text("")
+    monkeypatch.setenv("GARMIN_LOGIN_SECRETS_DIR", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    prompt = Mock()
+    monkeypatch.setattr(login, "getpass", prompt)
+    with pytest.raises(ValueError, match="Missing Garmin login credentials"):
+        login.garmin_login(tmp_path / "session")
     prompt.assert_not_called()

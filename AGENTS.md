@@ -37,9 +37,10 @@ Each subsequent phase gets a separate review.
 - Serve FastMCP Streamable HTTP at `127.0.0.1:8000/mcp` behind Caddy HTTPS.
   Use OAuth for standalone Gemini and ChatGPT. Validate tokens and authorize
   the athlete for every tool. Use `hmac.compare_digest` in local static-token
-  tests. The Ubuntu systemd service
-  launches the server through `op run` with the runtime template and strips
-  `OP_SERVICE_ACCOUNT_TOKEN` from the child environment.
+  tests. For production on Ubuntu, systemd supervises the pinned Training Hub Docker
+  image. Resolve the runtime template on the host and pass only required settings
+  into the container. Keep `OP_SERVICE_ACCOUNT_TOKEN` on the host. Use Linux host
+  networking to retain the application’s loopback bind behind Caddy.
   Keep the scoped service-account token in root-owned mode-0600
   `/etc/training-hub-mcp/op.env`. Provider sessions and `state.db` belong under
   mode-0700 `/var/lib/training-hub-mcp/`. The server loads the Garmin token

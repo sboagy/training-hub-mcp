@@ -53,7 +53,15 @@ For acceptance, test ChatGPT first, then the standalone Gemini web app. In each 
 
 ## Garmin operator login
 
-Before reading live data, stop the service and run the following as its operating-system user from a trusted terminal. Over SSH, allocate a TTY. The account identifier, password and optional MFA code are prompted with echo disabled.
+Routine reads reuse the saved Garmin session. For a first login or an expired session in **local Docker**, stop any live service sharing the session directory. Run this from your Mac terminal with the 1Password item reference for your Garmin Login. Replace the placeholders with your vault and item names.
+
+```sh
+./scripts/garmin-login-docker.sh "op://VAULT/GARMIN-LOGIN-ITEM"
+```
+
+The launcher sounds an alert before requesting 1Password access. It uses the Login item's standard `username` and `password` fields. Docker Compose mounts them as secrets for the one-shot login container. If Garmin challenges the login, enter the MFA code at the terminal. The verified session is saved under `~/Library/Application Support/training-hub-mcp/garmin`, or the host directory specified by `GARMIN_TOKENSTORE`. Keep the Garmin Login in an operator-only vault.
+
+For a manual login outside Docker, stop the service and run the following as its operating-system user from a trusted terminal. Over SSH, allocate a TTY. The account identifier, password and optional MFA code are prompted with echo disabled.
 
 ```sh
 uv run --locked training-hub-mcp garmin-login
@@ -63,22 +71,41 @@ The command verifies the new session with a fresh credential-free Garmin client 
 
 ### Disposable DigitalOcean session test
 
-After the owner approves the cost and duration, run the following from a **published Phase 2 revision** with an operator-authenticated `doctl`. Supply the agreed region and size, a registered SSH key ID, and the operator's public IPv4 address.
+The laptop live read passed. The next experiment checks Garmin login from a native AMD64 cloud IP and reuse of that host's session over several days. It uses outbound HTTPS and operator SSH. Caddy, public MCP, and Google OAuth setup belong to the later production deployment.
 
-```sh
-bash scripts/provision-garmin-test.sh "$REGION" "$SIZE" "$SSH_KEY_ID" "$OPERATOR_IPV4"
-```
+1. On the Mac, build the AMD64 image and smoke-test **that tag** with synthetic data before creating a droplet. Use a free loopback port.
 
-The script creates a uniquely tagged Ubuntu droplet, restricts inbound traffic to SSH from that address, and installs the current Git revision and locked dependencies as the service user. Save the run name, firewall ID and droplet ID privately. If provisioning is interrupted, look up resources by that run name before retrying.
+   ```sh
+   image=training-hub-mcp:garmin-test-amd64
+   archive_dir=$(mktemp -d)
+   archive="$archive_dir/garmin-test-amd64.tar"
+   docker buildx build --platform linux/amd64 --tag "$image" --output "type=docker,dest=$archive" .
+   docker image load --input "$archive"
+   DOCKER_DEFAULT_PLATFORM=linux/amd64 MCP_SMOKE_IMAGE="$image" MCP_SMOKE_PORT=18080 bash scripts/smoke.sh
+   ```
 
-Connect over trusted SSH, wait for `cloud-init status --wait`, then run:
+2. Once the owner approves the region, size, cost and duration, run the provisioner with operator-authenticated `doctl`. Supply the registered key ID and the operator's public IPv4 address. Keep the printed run tag, firewall ID and droplet ID privately for cleanup. On interruption, look up resources by that tag before retrying.
 
-```sh
-hub=/var/lib/training-hub-mcp/checkout/.venv/bin/training-hub-mcp
-sudo -Hu traininghub "$hub" garmin-login
-sudo -Hu traininghub "$hub" garmin-check
-```
+   ```sh
+   bash scripts/provision-garmin-test.sh "$REGION" "$SIZE" "$SSH_KEY_ID" "$OPERATOR_IPV4" "$archive"
+   ```
 
-A systemd timer runs `garmin-check` daily from a fresh process once a saved session exists. It reads readiness and prints only pass/fail. Restart the test host and check the dated outcomes over multiple days with `journalctl -u training-hub-garmin-check.service`. Record dates and results privately. Retire the test session, verify the resource IDs against the run tag and remove the droplet, firewall and tag with `doctl compute droplet delete`, `doctl compute firewall delete` and `doctl compute tag delete`, respectively. The test host incurs charges until deleted.
+3. Verify the new host's SSH fingerprint through the DigitalOcean console. Set `droplet` to its SSH destination (for example, `root@<droplet-ip>`). Wait for bootstrap to finish successfully. Stream the tested archive over SSH. The installer checks the SHA-256 recorded during provisioning, loads the image, verifies AMD64, and pins the local image ID for the timer. Use a fresh session directory on the droplet.
+
+   ```sh
+   ssh "$droplet" cloud-init status --wait
+   ssh "$droplet" /usr/local/sbin/install-garmin-test-image <"$archive"
+   ```
+
+4. From your Mac, run the login launcher once for the remote Docker host. It checks the image ID, sounds the 1Password alert, and uses the operator's vault to supply the login container's secrets over SSH. Enter Garmin MFA if prompted. The container writes its verified session under `/var/lib/training-hub-mcp/garmin` **on the droplet**. Start the read immediately and check its status.
+
+   ```sh
+   ./scripts/garmin-login-docker.sh "op://VAULT/GARMIN-LOGIN-ITEM" "$droplet"
+   ssh "$droplet" systemctl start training-hub-garmin-check.service
+   ssh "$droplet" journalctl -u training-hub-garmin-check.service --no-pager -n 15
+   ```
+
+5. Reboot the test host, reconnect, and repeat the service start and log check. The systemd timer also runs a fresh container daily. Record the dates and pass/fail results privately through the agreed test window. A daily read demonstrates continued access. Mark token refresh as verified only if observed.
+6. At the end of the approved window, retire the test session. Match the droplet and firewall IDs to the saved run tag, then remove the droplet, firewall and tag with `doctl compute droplet delete`, `doctl compute firewall delete`, and `doctl compute tag delete`. Verify removal. Charges continue while the droplet exists.
 
 See [AGENTS.md](AGENTS.md) for the full local validation commands.
