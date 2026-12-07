@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!src/
+!src/training_hub_mcp/
+!src/training_hub_mcp/**/
+!src/training_hub_mcp/**/*.py

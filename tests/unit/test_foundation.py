@@ -22,7 +22,9 @@ def test_package_is_installed() -> None:
         (
             ".env.template",
             {
-                "AUTH0_CLIENT_SECRET",
+                "GOOGLE_CLIENT_ID",
+                "GOOGLE_CLIENT_SECRET",
+                "GOOGLE_OWNER_SUB",
                 "MCP_PROXY_SIGNING_KEY",
                 "MCP_STORAGE_ENCRYPTION_KEY",
             },

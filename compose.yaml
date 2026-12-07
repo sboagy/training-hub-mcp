@@ -1,0 +1,18 @@
+services:
+  hub:
+    build: .
+    ports:
+      - "127.0.0.1:${MCP_SMOKE_PORT:-8000}:8000"
+    environment:
+      MCP_HOST: "0.0.0.0"
+      MCP_AUTH_MODE: fixture-jwt
+      GARMIN_SOURCE: synthetic
+      MCP_FIXTURE_PUBLIC_KEY: /run/secrets/issuer
+    secrets: [issuer]
+    volumes:
+      - state:/var/lib/training-hub-mcp
+secrets:
+  issuer:
+    file: ${MCP_SMOKE_PUBLIC_KEY:?run scripts/smoke.sh}
+volumes:
+  state: {}

@@ -1,0 +1,146 @@
+"""Training Hub's authenticated Streamable HTTP entry point."""
+
+import argparse
+import asyncio
+import hmac
+import logging
+import os
+import sys
+from datetime import date
+from pathlib import Path
+
+import uvicorn
+from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import ValidationError as ToolValidationError
+from fastmcp.server.auth import AccessToken, AuthProvider, TokenVerifier
+from fastmcp.server.auth.providers.jwt import JWTVerifier
+from fastmcp.server.http import StarletteWithLifespan
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp.tools.base import ToolResult
+from mcp.types import CallToolRequestParams
+
+from training_hub_mcp.adapters.garmin import GarminAdapter, token_session
+from training_hub_mcp.adapters.synthetic import SyntheticGarmin
+from training_hub_mcp.config import Settings
+from training_hub_mcp.login import garmin_login
+from training_hub_mcp.tools.garmin import register
+
+FIXTURE_ISSUER = "urn:training-hub:synthetic-issuer"
+FIXTURE_AUDIENCE = "urn:training-hub:smoke"
+READ_SCOPE = "training:read"
+
+
+class LocalVerifier(TokenVerifier):
+    def __init__(self, secret: str) -> None:
+        super().__init__(required_scopes=[READ_SCOPE])
+        self._secret = secret.encode()
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        if not hmac.compare_digest(token.encode(), self._secret):
+            return None
+        return AccessToken(token=token, client_id="local-operator", scopes=[READ_SCOPE])
+
+
+class SafeArguments(Middleware):
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        try:
+            return await call_next(context)
+        except ToolValidationError:
+            raise ToolError("invalid_arguments") from None
+
+
+def make_auth(settings: Settings) -> AuthProvider:
+    if settings.mcp_auth_mode == "local" and settings.mcp_bearer_token:
+        return LocalVerifier(settings.mcp_bearer_token.get_secret_value())
+    if settings.mcp_auth_mode == "fixture-jwt" and settings.mcp_fixture_public_key:
+        return JWTVerifier(
+            public_key=settings.mcp_fixture_public_key.read_text(),
+            algorithm="RS256",
+            issuer=FIXTURE_ISSUER,
+            audience=FIXTURE_AUDIENCE,
+            required_scopes=[READ_SCOPE],
+        )
+    from training_hub_mcp.hosted import hosted_auth
+
+    return hosted_auth(settings)
+
+
+def create_server(settings: Settings) -> FastMCP:
+    adapter = GarminAdapter(
+        SyntheticGarmin
+        if settings.garmin_source == "synthetic"
+        else lambda: token_session(settings.garmin_tokenstore)
+    )
+    server = FastMCP(
+        "Training Hub",
+        auth=make_auth(settings),
+        middleware=[SafeArguments()],
+        mask_error_details=True,
+    )
+    register(server, adapter)
+    return server
+
+
+def create_http_app(settings: Settings) -> StarletteWithLifespan:
+    public_url = settings.mcp_public_url
+    return create_server(settings).http_app(
+        path="/mcp",
+        stateless_http=True,
+        host_origin_protection=True,
+        allowed_hosts=[public_url.host] if public_url and public_url.host else [],
+        # Browsers use HTTPS even though the proxy connects over loopback HTTP.
+        allowed_origins=[str(public_url).rstrip("/")] if public_url else [],
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "command",
+        choices=["serve", "garmin-login", "garmin-check"],
+        nargs="?",
+        default="serve",
+    )
+    args = parser.parse_args()
+    # SDK diagnostics may contain request values, tokens, URLs and account details.
+    # The service emits only explicit, fixed operator messages.
+    logging.disable(logging.CRITICAL)
+    os.umask(0o077)
+    tokenstore = Path(
+        os.getenv("GARMIN_TOKENSTORE", "/var/lib/training-hub-mcp/garmin")
+    )
+    if args.command == "garmin-check":
+        try:
+            adapter = GarminAdapter(lambda: token_session(tokenstore))
+            asyncio.run(adapter.readiness(date.today()))
+        except Exception:
+            sys.exit("Garmin credential-free read failed.")
+        print("Garmin credential-free read passed.")
+        return
+    if args.command == "garmin-login":
+        try:
+            garmin_login(tokenstore)
+        except Exception:
+            sys.exit(
+                "Garmin login failed. Check credentials and token-store permissions."
+            )
+        print("Garmin session saved and verified.")
+        return
+    try:
+        settings = Settings()
+        app = create_http_app(settings)
+    except Exception:
+        sys.exit("Invalid Training Hub configuration. Check profile settings.")
+    uvicorn.run(
+        app,
+        host=str(settings.mcp_host),
+        port=settings.mcp_port,
+        access_log=False,
+        log_config=None,
+        proxy_headers=False,
+    )

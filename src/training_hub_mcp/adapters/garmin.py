@@ -1,0 +1,139 @@
+"""Serialized, token-only access to the Garmin read API."""
+
+from collections.abc import Callable
+from datetime import date
+from pathlib import Path
+from time import monotonic
+from typing import Protocol
+
+import anyio
+from fastmcp.exceptions import ToolError
+from garminconnect import Garmin
+from garminconnect.exceptions import (
+    GarminConnectAuthenticationError,
+    GarminConnectNotFoundError,
+    GarminConnectTooManyRequestsError,
+)
+from pydantic import TypeAdapter
+
+from training_hub_mcp.models import (
+    Activity,
+    ActivityDetails,
+    BodyComposition,
+    DailyStats,
+    ExerciseSets,
+    Hrv,
+    Readiness,
+    Sleep,
+)
+
+
+class GarminReads(Protocol):
+    def get_stats(self, cdate: str, /) -> object: ...
+    def get_sleep_data(self, cdate: str, /) -> object: ...
+    def get_hrv_data(self, cdate: str, /) -> object: ...
+    def get_activities_by_date(
+        self, start: str, end: str, sport: str | None, /
+    ) -> object: ...
+    def get_activity(self, activity_id: str, /) -> object: ...
+    def get_activity_exercise_sets(self, activity_id: str, /) -> object: ...
+    def get_weight_snapshot(self, start: str, end: str, /) -> object: ...
+
+
+class ProviderError(ToolError):
+    """Public fixed error code, safe to return in an MCP error."""
+
+
+def token_session(directory: Path) -> Garmin:
+    if not (directory / "garmin_tokens.json").is_file():
+        raise GarminConnectAuthenticationError()
+    client = Garmin(retry_attempts=0)
+    client.login(str(directory))
+    return client
+
+
+class GarminAdapter:
+    def __init__(self, connect: Callable[[], GarminReads]) -> None:
+        self.connect = connect
+        self._client: GarminReads | None = None
+        self._lock = anyio.Lock()
+        self._retry_at = 0.0
+        self._reason = "provider_unavailable"
+
+    async def _read[T](self, operation: Callable[[GarminReads], T]) -> T:
+        def execute() -> T:
+            if self._client is None:
+                self._client = self.connect()
+            return operation(self._client)
+
+        async with self._lock:
+            if monotonic() < self._retry_at:
+                raise ProviderError(self._reason)
+            try:
+                return await anyio.to_thread.run_sync(execute)
+            except GarminConnectNotFoundError:
+                raise ProviderError("not_found") from None
+            except GarminConnectAuthenticationError:
+                self._client = None
+                self._reason, delay = "reauth_required", 60
+            except GarminConnectTooManyRequestsError:
+                self._reason, delay = "provider_rate_limited", 300
+            except Exception:
+                self._reason, delay = "provider_unavailable", 15
+            self._retry_at = monotonic() + delay
+            raise ProviderError(self._reason)
+
+    async def readiness(self, day: date) -> Readiness:
+        def read(client: GarminReads) -> Readiness:
+            key = day.isoformat()
+            stats = DailyStats.model_validate(client.get_stats(key))
+
+            def optional_read(method: Callable[[str], object]) -> object:
+                try:
+                    return method(key)
+                except GarminConnectNotFoundError:
+                    return None
+
+            sleep = optional_read(client.get_sleep_data)
+            hrv = optional_read(client.get_hrv_data)
+            return Readiness(
+                day=day,
+                stats=stats,
+                sleep_seconds=Sleep.model_validate(sleep).seconds
+                if sleep is not None
+                else None,
+                overnight_hrv_ms=Hrv.model_validate(hrv).overnight_ms
+                if hrv is not None
+                else None,
+            )
+
+        return await self._read(read)
+
+    async def activities(
+        self, start: date, end: date, sport: str | None
+    ) -> list[Activity]:
+        return await self._read(
+            lambda c: TypeAdapter(list[Activity]).validate_python(
+                c.get_activities_by_date(start.isoformat(), end.isoformat(), sport)
+            )
+        )
+
+    async def details(self, activity_id: int) -> ActivityDetails:
+        def read(client: GarminReads) -> ActivityDetails:
+            key = str(activity_id)
+            activity = Activity.model_validate(client.get_activity(key))
+            sets = (
+                ExerciseSets.model_validate(client.get_activity_exercise_sets(key)).sets
+                if activity.sport == "strength_training"
+                else []
+            )
+            return ActivityDetails(activity=activity, exercise_sets=sets)
+
+        return await self._read(read)
+
+    async def composition(self, start: date, end: date) -> BodyComposition:
+        return await self._read(
+            lambda c: BodyComposition.model_validate(
+                c.get_weight_snapshot(start.isoformat(), end.isoformat())
+            )
+        )
