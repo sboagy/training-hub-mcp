@@ -1,14 +1,15 @@
-"""Write-scoped tools for individual Garmin workout occurrences."""
+"""Calendar tools for journal-tracked Garmin workout occurrences."""
 
-from datetime import date
+from datetime import date, datetime
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastmcp import FastMCP
 from fastmcp.server.auth import require_scopes
 from mcp.types import ToolAnnotations
 from pydantic import PositiveInt
 
-from training_hub_mcp.adapters.calendar import CalendarEditor, RunSpec
+from training_hub_mcp.adapters.calendar import CalendarEditor, DueRun, RunSpec
 from training_hub_mcp.adapters.garmin import GarminAdapter
 from training_hub_mcp.adapters.workout_edit import (
     EditResult,
@@ -16,15 +17,30 @@ from training_hub_mcp.adapters.workout_edit import (
     ScheduledRunEditor,
 )
 from training_hub_mcp.models import ScheduledWorkout
+from training_hub_mcp.tools.garmin import READ_ONLY
 
 WRITE_SCOPE = "training:calendar:write"
 
 
 def register_calendar(
-    server: FastMCP, adapter: GarminAdapter, editor: CalendarEditor
+    server: FastMCP,
+    adapter: GarminAdapter,
+    editor: CalendarEditor,
+    timezone: ZoneInfo | None,
 ) -> None:
     write = require_scopes(WRITE_SCOPE)
     edits = ScheduledRunEditor(editor)
+
+    if timezone is not None:
+
+        @server.tool(annotations=READ_ONLY)
+        async def garmin_list_due_runs() -> list[DueRun]:
+            """List tracked Garmin runs for handoff review over 14 athlete-local dates.
+
+            Each result includes the stable local occurrence ID.
+            """
+            today = datetime.now(timezone).date()
+            return await adapter.call(lambda c: editor.due_runs(c, today))
 
     @server.tool(auth=write, annotations=ToolAnnotations(destructiveHint=False))
     async def garmin_create_and_schedule_workout(

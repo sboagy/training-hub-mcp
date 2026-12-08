@@ -7,6 +7,7 @@ services:
     environment:
       MCP_HOST: "0.0.0.0"
       MCP_AUTH_MODE: fixture-jwt
+      MCP_ATHLETE_TIMEZONE: America/New_York
       GARMIN_SOURCE: synthetic
       MCP_FIXTURE_PUBLIC_KEY: /run/secrets/issuer
     secrets: [issuer]

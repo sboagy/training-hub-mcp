@@ -1,6 +1,7 @@
 """Calendar operations for individually tracked running workouts."""
 
-from datetime import date
+from collections import Counter
+from datetime import date, timedelta
 from hashlib import sha256
 from uuid import UUID
 
@@ -9,7 +10,7 @@ from garminconnect.exceptions import GarminConnectNotFoundError
 from garminconnect.workout import RunningWorkout, WorkoutSegment, create_interval_step
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
-from training_hub_mcp.adapters.garmin import GarminWrites
+from training_hub_mcp.adapters.garmin import GarminReads, GarminWrites, read_calendar
 from training_hub_mcp.models import ScheduledWorkout
 from training_hub_mcp.state import CalendarState
 
@@ -41,9 +42,34 @@ class ScheduleID(BaseModel):
     id: PositiveInt = Field(validation_alias="workoutScheduleId")
 
 
+class DueRun(BaseModel):
+    occurrence_id: UUID
+    workout: ScheduledWorkout
+
+
 class CalendarEditor:
     def __init__(self, state: CalendarState) -> None:
         self.state = state
+
+    def due_runs(self, client: GarminReads, today: date) -> list[DueRun]:
+        end = today + timedelta(days=13)
+        pending = self.state.pending_occurrences(today, end)
+        if not pending:
+            return []
+        entries = read_calendar(client, today, end)
+        counts = Counter(entry.schedule_id for entry in entries)
+        due: list[DueRun] = []
+        for entry in entries:
+            if entry.schedule_id is None or entry.workout_id is None:
+                continue
+            key = (entry.schedule_id, entry.workout_id, entry.day)
+            if (
+                key in pending
+                and entry.sport == "running"
+                and counts[entry.schedule_id] == 1
+            ):
+                due.append(DueRun(occurrence_id=pending[key], workout=entry))
+        return sorted(due, key=lambda run: (run.workout.day, run.occurrence_id))
 
     @staticmethod
     def entry(client: GarminWrites, schedule_id: int) -> ScheduledWorkout:

@@ -21,6 +21,8 @@ Connect Inspector to `http://127.0.0.1:8000/mcp` using Streamable HTTP and the c
 
 Use `garmin_get_calendar(start_date, end_date)` to read scheduled workouts for an inclusive date range. It returns the scheduled dates, names, sports and available workout and schedule IDs.
 
+With the occurrence journal enabled, set `MCP_ATHLETE_TIMEZONE` to your IANA time zone (for example, `America/New_York`) in the hosted launcher's `.env.hosted` and restart the server. This exposes the read-only `garmin_list_due_runs()` tool. It lists runs scheduled through Training Hub from today through the thirteenth day after today, using the athlete's calendar dates. Each result includes a stable occurrence ID and its current Garmin schedule. Listing runs leaves both calendars untouched.
+
 ## Link the coach using Google sign-in
 
 The athlete links Training Hub from the chat client's connected-app settings. The browser opens Google sign-in and returns to the chat client after consent. FastMCP checks the athlete's Google account on tool access. The Google scope is `openid`. Garmin's saved session stays on the server. [Google sign-in with FastMCP](https://gofastmcp.com/docs/integrations/google) · [Add a custom app in Gemini](https://support.google.com/gemini/answer/17209137)

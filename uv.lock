@@ -1782,6 +1782,7 @@ dependencies = [
     { name = "py-key-value-aio", extra = ["filetree"] },
     { name = "pydantic" },
     { name = "pydantic-settings" },
+    { name = "tzdata" },
     { name = "uvicorn" },
 ]
 
@@ -1811,6 +1812,7 @@ requires-dist = [
     { name = "py-key-value-aio", extras = ["filetree"] },
     { name = "pydantic", specifier = ">=2,<3" },
     { name = "pydantic-settings", specifier = ">=2,<3" },
+    { name = "tzdata", specifier = ">=2026.6" },
     { name = "uvicorn" },
 ]
 

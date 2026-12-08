@@ -71,7 +71,8 @@ async def probe(origin: str, token_path: Path) -> None:
     )
     async with Client(transport) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
-        expected = {
+        expected: dict[str, set[str]] = {
+            "garmin_list_due_runs": set(),
             "garmin_get_calendar": {"start_date", "end_date"},
             "garmin_get_daily_readiness": {"date_ymd"},
             "garmin_list_activities": {"start_date", "end_date", "sport_type"},
@@ -87,6 +88,8 @@ async def probe(origin: str, token_path: Path) -> None:
         assert result.structured_content is not None
         assert result.structured_content["sleep_seconds"] == 27000
         assert result.structured_content["stats"]["active_kcal"] == 125
+        due = await client.call_tool("garmin_list_due_runs", {})
+        assert due.structured_content == {"result": []}
         interval = {"start_date": "2000-01-02", "end_date": "2000-01-02"}
         calendar = await client.call_tool("garmin_get_calendar", interval)
         assert calendar.structured_content is not None

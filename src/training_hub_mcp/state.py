@@ -77,6 +77,24 @@ class CalendarState:
             db.row_factory = sqlite3.Row
             yield db
 
+    def pending_occurrences(
+        self, start: date, end: date
+    ) -> dict[tuple[int, int, date], UUID]:
+        with self.transaction() as db:
+            rows = db.execute(
+                """SELECT schedule_id, workout_id, day, request_id FROM occurrence
+                   WHERE status='pending_garmin' AND day BETWEEN ? AND ?""",
+                (start.isoformat(), end.isoformat()),
+            )
+            return {
+                (
+                    row["schedule_id"],
+                    row["workout_id"],
+                    date.fromisoformat(row["day"]),
+                ): UUID(row["request_id"])
+                for row in rows
+            }
+
     def begin_create(
         self, request: UUID, intent: str, day: date
     ) -> CreatedSchedule | None:

@@ -33,6 +33,7 @@ def test_edit_one_date_preserves_sibling_and_template(tmp_path: Path) -> None:
     calendar = CalendarEditor(CalendarState(tmp_path / "calendar.sqlite"))
     editor = ScheduledRunEditor(calendar)
     wid, tue, fri = shared_run(calendar, provider)
+    initial = calendar.due_runs(provider, TUESDAY)
     doc = provider.get_workout_by_id(wid)
     doc["description"] = "Synthetic workout notes"
     original = TimedRun.model_validate(doc)
@@ -79,6 +80,12 @@ def test_edit_one_date_preserves_sibling_and_template(tmp_path: Path) -> None:
     # The replacement inherits the tracked occurrence and remains independently movable.
     calendar.change(provider, result.schedule_id, FRIDAY)
     assert calendar.entry(provider, result.schedule_id).day == FRIDAY
+    reopened = CalendarEditor(CalendarState(calendar.state.path))
+    due = {
+        run.occurrence_id: run.workout for run in reopened.due_runs(provider, FRIDAY)
+    }
+    assert due[initial[0].occurrence_id].schedule_id == result.schedule_id
+    assert due[initial[1].occurrence_id].schedule_id == fri
 
 
 def test_untracked_garmin_date_is_preserved(tmp_path: Path) -> None:

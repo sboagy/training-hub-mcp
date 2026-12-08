@@ -70,6 +70,14 @@ def token_session(directory: Path) -> Garmin:
     return client
 
 
+def read_calendar(
+    client: GarminReads, start: date, end: date
+) -> list[ScheduledWorkout]:
+    return TypeAdapter(list[ScheduledWorkout]).validate_python(
+        client.get_scheduled_workouts_by_period(start.isoformat(), end.isoformat())
+    )
+
+
 class GarminAdapter:
     def __init__(self, connect: Callable[[], GarminClient]) -> None:
         self.connect = connect
@@ -130,11 +138,7 @@ class GarminAdapter:
         return await self.call(read)
 
     async def calendar(self, start: date, end: date) -> list[ScheduledWorkout]:
-        return await self.call(
-            lambda c: TypeAdapter(list[ScheduledWorkout]).validate_python(
-                c.get_scheduled_workouts_by_period(start.isoformat(), end.isoformat())
-            )
-        )
+        return await self.call(lambda c: read_calendar(c, start, end))
 
     async def activities(
         self, start: date, end: date, sport: str | None

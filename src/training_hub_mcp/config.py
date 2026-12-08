@@ -3,6 +3,7 @@
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
 from typing import Literal, Self
+from zoneinfo import ZoneInfo
 
 from pydantic import AnyHttpUrl, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -17,6 +18,7 @@ class Settings(BaseSettings):
     mcp_bearer_token: SecretStr | None = None
     garmin_source: Literal["live", "synthetic"] = "live"
     garmin_tokenstore: Path = Path("/var/lib/training-hub-mcp/garmin")
+    mcp_athlete_timezone: ZoneInfo | None = None
     mcp_calendar_writes: bool = False
     mcp_calendar_state: Path = Path("/var/lib/training-hub-mcp/calendar.sqlite")
     mcp_fixture_public_key: Path | None = None

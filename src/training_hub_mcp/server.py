@@ -91,12 +91,19 @@ def create_server(settings: Settings) -> FastMCP:
     if settings.mcp_calendar_writes and settings.garmin_source == "live":
         path = settings.mcp_calendar_state
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        register_calendar(server, adapter, CalendarEditor(CalendarState(path)))
+        register_calendar(
+            server,
+            adapter,
+            CalendarEditor(CalendarState(path)),
+            settings.mcp_athlete_timezone,
+        )
     elif settings.mcp_auth_mode == "fixture-jwt" or settings.mcp_calendar_writes:
         # The fixture provider and occurrence journal share a disposable lifetime.
         scratch = TemporaryDirectory(prefix="training-hub-fixture-")
         state = CalendarState(Path(scratch.name) / "occurrences.sqlite")
-        register_calendar(server, adapter, CalendarEditor(state))
+        register_calendar(
+            server, adapter, CalendarEditor(state), settings.mcp_athlete_timezone
+        )
         weakref.finalize(server, scratch.cleanup)
     return server
 

@@ -24,12 +24,13 @@ Each subsequent phase gets a separate review.
   data. Only edit standalone workouts linked to this occurrence. Keep the
   original scheduled until Training Hub's periodic reconciler verifies its
   unique Garmin mirror. General calendar mutations must respect handoff state.
-- **Never change Stryd athlete weight.** Never expose a tool or call a provider
-  operation that writes it, including indirect profile sync from scale data.
-  Critical Power comparisons depend on a fixed weight baseline. Check the
-  coaching client's effective Stryd tool permissions separately after changes
-  to its catalog or grants. Keep handoffs disabled if a weight-changing tool
-  remains callable.
+- **Restrict Stryd writes to standalone workouts on the owner's calendar.**
+  The coach and Training Hub may create, edit, reschedule or delete those workouts.
+  Never change Stryd account settings, including athlete weight, Critical Power,
+  zones and preferences, or sync scale measurements into Stryd. Also exclude
+  gear creation and completed-activity writes, including pairing and unpairing.
+  Verify that scopes or enforced per-tool controls exclude every other write
+  before enabling handoffs and whenever the connector catalog or grant changes.
 - Validate environment settings, MCP inputs, provider responses and parsed CSV
   rows with typed Pydantic v2 models at their boundaries. Carry validated types
   through the application. Translate upstream, MFA and expired-session errors
