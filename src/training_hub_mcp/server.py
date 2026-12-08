@@ -21,14 +21,19 @@ from fastmcp.server.http import StarletteWithLifespan
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools.base import ToolResult
 from mcp.types import CallToolRequestParams
+from pydantic import TypeAdapter
 
 from training_hub_mcp.adapters.calendar import CalendarEditor
+from training_hub_mcp.adapters.cronometer import CronometerAdapter
+from training_hub_mcp.adapters.cronometer_cache import CachedCronometer
+from training_hub_mcp.adapters.cronometer_live import LiveExports, login, session_store
 from training_hub_mcp.adapters.garmin import GarminAdapter, token_session
 from training_hub_mcp.adapters.handoff import HandoffEditor
 from training_hub_mcp.adapters.recovery import HandoffRecovery
 from training_hub_mcp.adapters.synthetic import (
     SyntheticGarmin,
     fixture_create_arguments,
+    fixture_export,
     fixture_match_mirror,
     fixture_original_matches,
 )
@@ -38,6 +43,7 @@ from training_hub_mcp.state import CalendarState
 from training_hub_mcp.tools.calendar import register_calendar
 from training_hub_mcp.tools.garmin import register
 from training_hub_mcp.tools.handoff import register_handoff
+from training_hub_mcp.tools.nutrition import register_nutrition
 
 FIXTURE_ISSUER = "urn:training-hub:synthetic-issuer"
 FIXTURE_AUDIENCE = "urn:training-hub:smoke"
@@ -83,6 +89,21 @@ def make_auth(settings: Settings) -> AuthProvider:
     return hosted_auth(settings)
 
 
+def register_cronometer(server: FastMCP, settings: Settings) -> None:
+    if settings.mcp_auth_mode == "fixture-jwt":
+        register_nutrition(server, CronometerAdapter(fixture_export))
+    elif settings.cronometer_live_dir and settings.mcp_athlete_timezone:
+        directory = settings.cronometer_live_dir
+        provider = LiveExports(session_store(directory, settings.cronometer_key_file))
+        register_nutrition(
+            server, CachedCronometer(directory, provider, settings.mcp_athlete_timezone)
+        )
+    elif settings.cronometer_export_dir is not None:
+        register_nutrition(
+            server, CronometerAdapter.from_directory(settings.cronometer_export_dir)
+        )
+
+
 def create_server(settings: Settings) -> FastMCP:
     adapter = GarminAdapter(
         SyntheticGarmin
@@ -119,6 +140,7 @@ def create_server(settings: Settings) -> FastMCP:
         lifespan=recovery.lifespan if recovery else None,
     )
     register(server, adapter)
+    register_cronometer(server, settings)
     if editor is not None:
         register_calendar(server, adapter, editor, timezone)
         if recovery is not None and timezone is not None:
@@ -150,7 +172,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["serve", "garmin-login", "garmin-check"],
+        choices=["serve", "garmin-login", "garmin-check", "cronometer-login"],
         nargs="?",
         default="serve",
     )
@@ -162,6 +184,22 @@ def main() -> None:
     tokenstore = Path(
         os.getenv("GARMIN_TOKENSTORE", "/var/lib/training-hub-mcp/garmin")
     )
+    if args.command == "cronometer-login":
+        try:
+            directory = Path(os.environ["CRONOMETER_LIVE_DIR"])
+            key_file = os.getenv("CRONOMETER_KEY_FILE")
+            fields = TypeAdapter(tuple[str, str]).validate_json(sys.stdin.read())
+            login(
+                session_store(directory, Path(key_file) if key_file else None),
+                fields[0],
+                fields[1],
+            )
+        except Exception:
+            sys.exit(
+                "Cronometer login failed. Check provider sign-in and session storage."
+            )
+        print("Cronometer session saved.")
+        return
     if args.command == "garmin-check":
         try:
             adapter = GarminAdapter(lambda: token_session(tokenstore))

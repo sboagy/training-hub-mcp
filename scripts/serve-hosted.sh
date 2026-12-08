@@ -44,6 +44,8 @@ synthetic) ;;
 	;;
 esac
 export MCP_OAUTH_STATE="${MCP_OAUTH_STATE:-$HOME/Library/Application Support/training-hub-mcp/phase2/oauth}"
+export CRONOMETER_LIVE_DIR CRONOMETER_KEY_FILE CRONOMETER_SESSION_KEY
+export CRONOMETER_EXPORT_DIR
 export MCP_ATHLETE_TIMEZONE
 export MCP_CALENDAR_WRITES="${MCP_CALENDAR_WRITES:-false}"
 export MCP_CALENDAR_STATE="${MCP_CALENDAR_STATE:-$HOME/Library/Application Support/training-hub-mcp/phase2/calendar.sqlite}"

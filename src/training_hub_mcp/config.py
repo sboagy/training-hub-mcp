@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     mcp_public_url: AnyHttpUrl | None = None
     mcp_bearer_token: SecretStr | None = None
     garmin_source: Literal["live", "synthetic"] = "live"
+    cronometer_live_dir: Path | None = None
+    cronometer_key_file: Path | None = None
+    cronometer_export_dir: Path | None = None
     garmin_tokenstore: Path = Path("/var/lib/training-hub-mcp/garmin")
     mcp_athlete_timezone: ZoneInfo | None = None
     mcp_handoff_stale_minutes: int = Field(default=60, ge=1)
@@ -38,6 +41,22 @@ class Settings(BaseSettings):
             raise ValueError("Hosted mode requires an HTTPS public origin")
         if not self.mcp_host.is_loopback:
             raise ValueError("Hosted service must bind to loopback behind the proxy")
+
+    def _check_export_directory(self, directory: Path) -> None:
+        if not directory.is_absolute() or self.mcp_auth_mode == "fixture-jwt":
+            raise ValueError(
+                "Cronometer exports need an absolute path in hosted or local mode"
+            )
+
+    @model_validator(mode="after")
+    def check_live_source(self) -> Self:
+        if self.cronometer_live_dir is not None:
+            self._check_export_directory(self.cronometer_live_dir)
+            if self.cronometer_export_dir or not self.mcp_athlete_timezone:
+                raise ValueError(
+                    "Live Cronometer requires an athlete timezone and exclusive source"
+                )
+        return self
 
     @model_validator(mode="after")
     def check_profile(self) -> Self:
@@ -66,6 +85,8 @@ class Settings(BaseSettings):
             self.mcp_auth_mode != "hosted" or not self.mcp_calendar_state.is_absolute()
         ):
             raise ValueError("Hosted calendar writes require an absolute state path")
+        if self.cronometer_export_dir is not None:
+            self._check_export_directory(self.cronometer_export_dir)
         if not self.garmin_tokenstore.is_absolute():
             raise ValueError("GARMIN_TOKENSTORE must be an absolute directory")
         return self

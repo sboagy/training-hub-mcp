@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import date
+from io import StringIO
 from itertools import count
 
 from fastmcp.exceptions import ToolError
@@ -10,12 +11,24 @@ from garminconnect.workout import RunningWorkout
 from pydantic import BaseModel, JsonValue, StrictBool, TypeAdapter
 
 from training_hub_mcp.adapters.calendar import CalendarEditor, RunSpec
+from training_hub_mcp.adapters.cronometer import Export
 from training_hub_mcp.adapters.garmin import GarminClient, GarminReads, read_calendar
 from training_hub_mcp.adapters.workout_edit import TimedRun
 from training_hub_mcp.models import ScheduledWorkout
 from training_hub_mcp.state import HandoffStatus, Mirror, MirrorStatus
 
 DAY = "2000-01-02"
+
+
+def fixture_export(kind: Export) -> StringIO:
+    if kind == "biometrics":
+        return StringIO(
+            "Day,Time,Metric,Unit,Amount\n2000-01-02,8:00 AM,Pulse,bpm,64\n"
+        )
+    return StringIO(
+        "Date,Energy (kcal),Protein (g),Carbs (g),Fat (g),Fiber (g)\n"
+        "2000-01-02,1800,75,240,60,\n"
+    )
 
 
 class SyntheticGarmin(GarminReads):

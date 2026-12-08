@@ -59,6 +59,27 @@ For acceptance, test ChatGPT first, then the standalone Gemini web app. In each 
 
 To switch the linked clients to live data on the Mac, first complete the local Garmin login below. Set `GARMIN_SOURCE=live` in the private `.env.hosted` file and restart `./scripts/serve-hosted.sh` with the same public URL and OAuth state. The launcher uses the Garmin session in `~/Library/Application Support/training-hub-mcp/garmin` by default. Set `GARMIN_SOURCE=synthetic` and restart to switch back.
 
+### Cronometer daily nutrition and biometrics
+
+Training Hub can read two CSV files exported by the owner. In Cronometer on the web, open **More → Account → Account Data → Export Data**. Choose the same date range for **Daily Nutrition** and **Biometrics**. Use an English-language export and keep the files as `dailysummary.csv` and `biometrics.csv` in a private directory outside the checkout. The tools reflect the most recently supplied files. To refresh them, replace the files after each export. [Cronometer export settings](https://support.cronometer.com/hc/en-us/articles/360018760151-Account-Settings)
+
+Set `CRONOMETER_EXPORT_DIR` to the absolute directory in the server environment. For local Docker, mount the directory read-only and set the variable to its path inside the container. The synthetic Docker smoke profile already includes two example exports. For the Mac hosted launcher, setting this variable in `.env.hosted` and restarting grants existing authorized readers access to the exported data. Leave both Cronometer directory settings unset to keep the tools off that endpoint.
+
+- `cronometer_get_daily_nutrition(start_date, end_date)` returns daily energy in kcal and protein, total carbohydrates, fat and fiber in grams. It uses the daily total when diary groups are included. Servings-only exports can lack nutrient columns.
+- `cronometer_get_biometrics(start_date, end_date)` returns individual entries with their recorded units and optional local time. Both tools use inclusive dates. A missing amount is `null`. A date with no exported records returns an empty list when queried alone.
+
+A missing file, unexpected header or invalid row yields `provider_unavailable`. Account sign-in, 2FA, and file export take place in Cronometer. Both tools have been checked against owner-supplied exports.
+
+### Live Cronometer reads and measurement search
+
+Select an absolute private directory with `CRONOMETER_LIVE_DIR`, unset `CRONOMETER_EXPORT_DIR`, and set `MCP_ATHLETE_TIMEZONE` to the athlete’s IANA time zone. On the Mac, the login and hosted launchers derive a Cronometer-specific wrapping key from the existing 1Password-managed MCP storage key. Restarting the server uses the same key. Changing that storage key requires a fresh Cronometer login or restoring the previous key. A dedicated base64-encoded random 32-byte `CRONOMETER_SESSION_KEY` can override the Mac default. On Swarm, set `CRONOMETER_KEY_FILE` to the dedicated native Docker secret. Use the same key source and private directory for login and serving.
+
+Run `scripts/cronometer-login.sh "op://VAULT/LOGIN-ITEM"` in the operator environment. It reads the selected username and password locally and sends them to the one-shot login process through stdin. For containers the packaged `cronometer-login` command accepts the same JSON pair on stdin. The service reads the encrypted session on each query. Stop the service during credential replacement and repeat the operator login on `reauth_required`. If an envelope or its key is damaged, preserve the file while restoring the matching key. On the Mac, configure the hosted launcher with those settings and restart it to enable both tools for authorized readers.
+
+For a bounded historical search, ask the coach, “During the past year, when was my weight last above 184 lb?” The biometric tool accepts `metric="Weight"`, `unit="lbs"`, `above=184`, and `latest_only=true` along with an inclusive date range. Comparisons are strictly greater than the threshold and use the recorded unit. The response is the latest match within the requested range, or an empty list. One request can cover up to 366 days.
+
+Each live dataset refreshes on demand. A query needing recent data refreshes the recent seven-day window once per athlete-local day. Missing historical coverage is fetched in a date-range export. Both tools accept `force_refresh=true` to reread the requested range after a diary change. SQLite records coverage for empty days and atomically replaces the covered measurements, including deletions. A failed refresh returns an error and preserves the last successful data. Health measurements in the private SQLite volume and its backups are queryable in plaintext. Session cookies are stored in a separate authenticated encrypted file.
+
 ### Give a hosted connector calendar write access
 
 On the Mac, set `MCP_CALENDAR_WRITES=true` in the existing private `.env.hosted` file and restart `./scripts/serve-hosted.sh`. Existing read-only registrations and tokens keep their permissions. The switch makes write access available for new authorizations. Google still receives only the `openid` scope.
