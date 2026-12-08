@@ -42,11 +42,12 @@ push_secret() {
 	fi
 	printf '%s' "$value" | "${remote[@]}" docker secret create "$remote_name" - >/dev/null
 }
-while IFS='=' read -r name ref; do
+# Keep the template off stdin so SSH cannot consume the next secret reference.
+while IFS='=' read -r name ref <&3; do
 	[[ $ref == op://* ]] || continue
 	lower=$(tr '[:upper:]' '[:lower:]' <<<"$name")
 	push_secret "$lower" "$ref"
-done <.env.template
+done 3<.env.template
 push_secret provider_session_key "$PROVIDER_KEY_REF"
 docker stack config -c deploy/stack.yaml | "${remote[@]}" docker stack deploy --detach=true --resolve-image always --compose-file - training_hub
 "${remote[@]}" bash -s -- "$MCP_RELEASE_IMAGE" <<'VERIFY'
