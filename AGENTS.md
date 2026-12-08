@@ -37,15 +37,14 @@ Each subsequent phase gets a separate review.
 - Serve FastMCP Streamable HTTP at `127.0.0.1:8000/mcp` behind Caddy HTTPS.
   Use OAuth for standalone Gemini and ChatGPT. Validate tokens and authorize
   the athlete for every tool. Use `hmac.compare_digest` in local static-token
-  tests. For production on Ubuntu, systemd supervises the pinned Training Hub Docker
-  image. Resolve the runtime template on the host and pass only required settings
-  into the container. Keep `OP_SERVICE_ACCOUNT_TOKEN` on the host. Use Linux host
-  networking to retain the application’s loopback bind behind Caddy.
-  Keep the scoped service-account token in root-owned mode-0600
-  `/etc/training-hub-mcp/op.env`. Provider sessions and `state.db` belong under
-  mode-0700 `/var/lib/training-hub-mcp/`. The server loads the Garmin token
-  store without a password. An operator supplies credentials only to the
-  separate `garmin-login` command.
+  tests. Production uses a single-node Docker Swarm behind Caddy. Push native
+  Docker secrets from the operator machine over verified SSH. Only explicitly
+  authorized GitHub Actions may also read from 1Password. Keep 1Password access
+  off the Droplet and vault-write permissions out of automation.
+  Keep provider sessions envelope-encrypted on a persistent volume. Load the
+  wrapping key from a native Docker secret and use memory or private tmpfs
+  for plaintext SDK state. The existing Mac and disposable Droplet tests use
+  the earlier file-backed login flow. See the architecture plan before migration.
 
 ## Implementation conventions
 
