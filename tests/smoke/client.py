@@ -88,6 +88,8 @@ async def probe(origin: str, token_path: Path) -> None:
             },
             "garmin_list_due_runs": set(),
             "list_workout_handoffs": set(),
+            "garmin_get_workout_template": {"workout_id"},
+            "garmin_list_workout_templates": {"start", "limit"},
             "garmin_get_calendar": {"start_date", "end_date"},
             "garmin_get_daily_readiness": {"date_ymd"},
             "garmin_list_activities": {"start_date", "end_date", "sport_type"},
@@ -232,7 +234,59 @@ async def calendar_cycle(url: str, token_path: Path) -> None:
         last = await schedule_friday()
         await client.call_tool("garmin_delete_scheduled_workout", {"schedule_id": last})
         assert await entries() == {}
+        await structured_templates(client)
         await handoff_cycle(client)
+
+
+async def structured_templates(client: Client[StreamableHttpTransport]) -> None:
+    spec = {
+        "name": "Fixture intervals",
+        "description": "Full instructions",
+        "steps": [
+            {"kind": "warmup", "seconds": 90},
+            {
+                "repetitions": 2,
+                "steps": [
+                    {
+                        "seconds": 30,
+                        "description": "Form cue",
+                        "target": {"unit": "watts", "low": 110, "high": 130},
+                    },
+                    {"kind": "recovery", "seconds": 60},
+                ],
+            },
+        ],
+    }
+    args = {"workout_spec": spec, "request_id": str(uuid4())}
+    created = await client.call_tool("garmin_create_workout_template", args)
+    assert created.structured_content is not None
+    wid = created.structured_content["workout_id"]
+    retry = await client.call_tool("garmin_create_workout_template", args)
+    assert retry.structured_content == created.structured_content
+    page = await client.call_tool("garmin_list_workout_templates", {})
+    assert page.structured_content is not None
+    assert any(w["workoutId"] == wid for w in page.structured_content["result"])
+    scheduled = await client.call_tool(
+        "garmin_create_and_schedule_workout",
+        {"workout_spec": spec, "request_id": str(uuid4()), "date_ymd": "2000-01-05"},
+    )
+    assert scheduled.structured_content is not None
+    for template_id in (wid, scheduled.structured_content["workout_id"]):
+        result = await client.call_tool(
+            "garmin_get_workout_template", {"workout_id": template_id}
+        )
+        doc = result.structured_content
+        assert doc is not None and doc["description"] == "Full instructions"
+        assert doc["estimatedDurationInSecs"] == 270
+        group = doc["workoutSegments"][0]["workoutSteps"][1]
+        assert group["numberOfIterations"] == 2
+        interval = group["workoutSteps"][0]
+        assert interval["description"] == "Form cue"
+        assert (interval["targetValueOne"], interval["targetValueTwo"]) == (110, 130)
+    await client.call_tool(
+        "garmin_delete_scheduled_workout",
+        {"schedule_id": scheduled.structured_content["schedule_id"]},
+    )
 
 
 async def handoff_cycle(client: Client[StreamableHttpTransport]) -> None:

@@ -15,6 +15,7 @@ from training_hub_mcp.models import (
     BodyComposition,
     Readiness,
     ScheduledWorkout,
+    WorkoutDocument,
 )
 
 READ_ONLY = ToolAnnotations(
@@ -28,6 +29,27 @@ def check_dates(start: date, end: date) -> None:
 
 
 def register(server: FastMCP, adapter: GarminAdapter) -> None:
+    @server.tool(annotations=READ_ONLY)
+    async def garmin_get_workout_template(
+        workout_id: Annotated[int, Field(gt=0)],
+    ) -> WorkoutDocument:
+        """Read the full saved Garmin workout by library workout_id, including steps,
+        repeats, notes, targets and provider metadata. Use the workout_id from
+        calendar or library results.
+        """
+        return await adapter.workout(workout_id)
+
+    @server.tool(annotations=READ_ONLY)
+    async def garmin_list_workout_templates(
+        start: Annotated[int, Field(ge=0)] = 0,
+        limit: Annotated[int, Field(ge=1, le=100)] = 25,
+    ) -> list[WorkoutDocument]:
+        """Read a page of Garmin library records, including unscheduled workouts.
+        Advance start by the number returned. Use get_workout_template for the
+        complete definition.
+        """
+        return await adapter.templates(start, limit)
+
     @server.tool(annotations=READ_ONLY)
     async def garmin_get_calendar(
         start_date: date, end_date: date

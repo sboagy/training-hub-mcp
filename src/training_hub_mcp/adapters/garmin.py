@@ -27,6 +27,7 @@ from training_hub_mcp.models import (
     Readiness,
     ScheduledWorkout,
     Sleep,
+    WorkoutDocument,
 )
 
 
@@ -55,7 +56,7 @@ class GarminWrites(Protocol):
 
 
 class GarminClient(GarminReads, GarminWrites, Protocol):
-    pass
+    def get_workouts(self, start: int, limit: int, /) -> object: ...
 
 
 class ProviderError(ToolError):
@@ -148,6 +149,24 @@ class GarminAdapter:
 
     async def calendar(self, start: date, end: date) -> list[ScheduledWorkout]:
         return await self.call(lambda c: read_calendar(c, start, end))
+
+    async def workout(self, workout_id: int) -> WorkoutDocument:
+        def read(client: GarminClient) -> WorkoutDocument:
+            document = WorkoutDocument.model_validate(
+                client.get_workout_by_id(workout_id)
+            )
+            if document.workoutId != workout_id:
+                raise ToolError("calendar_conflict")
+            return document
+
+        return await self.call(read)
+
+    async def templates(self, start: int, limit: int) -> list[WorkoutDocument]:
+        return await self.call(
+            lambda c: TypeAdapter(list[WorkoutDocument]).validate_python(
+                c.get_workouts(start, limit)
+            )
+        )
 
     async def activities(
         self, start: date, end: date, sport: str | None

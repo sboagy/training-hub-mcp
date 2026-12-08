@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, PositiveInt
 
 
 class Measurement(BaseModel):
@@ -37,6 +37,14 @@ class Hrv(Measurement):
     overnight_ms: float | None = Field(
         None, validation_alias=AliasPath("hrvSummary", "lastNightAvg")
     )
+
+
+class WorkoutDocument(BaseModel):
+    """Complete Garmin library record, retaining provider fields and nested data."""
+
+    model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
+    workoutId: PositiveInt
+    workoutName: str
 
 
 class ScheduledWorkout(Measurement):

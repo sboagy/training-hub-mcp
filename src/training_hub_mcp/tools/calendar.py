@@ -10,8 +10,14 @@ from fastmcp.server.auth import require_scopes
 from mcp.types import ToolAnnotations
 from pydantic import PositiveInt
 
-from training_hub_mcp.adapters.calendar import CalendarEditor, DueRun, RunSpec
+from training_hub_mcp.adapters.calendar import (
+    CalendarEditor,
+    DueRun,
+    RunSpec,
+    TemplateRef,
+)
 from training_hub_mcp.adapters.garmin import GarminAdapter
+from training_hub_mcp.adapters.run_template import CreateRunSpec
 from training_hub_mcp.adapters.workout_edit import (
     EditResult,
     EditScope,
@@ -50,10 +56,23 @@ def register_calendar(
             return await adapter.call(lambda c: editor.due_runs(c, today))
 
     @server.tool(auth=write, annotations=ToolAnnotations(destructiveHint=False))
+    async def garmin_create_workout_template(
+        workout_spec: CreateRunSpec, request_id: UUID
+    ) -> TemplateRef:
+        """Save a reusable structured running workout without scheduling it. Reuse the
+        request ID on retry.
+        """
+        return await adapter.call(
+            lambda c: editor.create_template(c, request_id, workout_spec)
+        )
+
+    @server.tool(auth=write, annotations=ToolAnnotations(destructiveHint=False))
     async def garmin_create_and_schedule_workout(
-        date_ymd: date, workout_spec: RunSpec, request_id: UUID
+        date_ymd: date, workout_spec: CreateRunSpec, request_id: UUID
     ) -> ScheduledWorkout:
-        """Create a timed run and schedule it. Reuse the request ID on retry."""
+        """Save a running template and schedule it. Accepts notes, steps, repeats and
+        targets. Reuse the request ID on retry.
+        """
         return await adapter.call(
             lambda c: editor.schedule(c, request_id, date_ymd, workout_spec)
         )

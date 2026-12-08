@@ -7,35 +7,32 @@ from uuid import UUID
 
 from fastmcp.exceptions import ToolError
 from garminconnect.exceptions import GarminConnectNotFoundError
-from garminconnect.workout import RunningWorkout, WorkoutSegment, create_interval_step
+from garminconnect.workout import RunningWorkout
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 from training_hub_mcp.adapters.garmin import GarminReads, GarminWrites, read_calendar
+from training_hub_mcp.adapters.run_template import CreateRunSpec, Name
 from training_hub_mcp.models import ScheduledWorkout
 from training_hub_mcp.state import CalendarState
 
 
 class RunSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    name: str = Field(min_length=1, max_length=100, pattern=r"\S")
+    name: Name
     duration_seconds: int = Field(ge=1, le=86400)
 
     def workout(self) -> RunningWorkout:
-        return RunningWorkout(
-            workoutName=self.name,
-            estimatedDurationInSecs=self.duration_seconds,
-            workoutSegments=[
-                WorkoutSegment(
-                    segmentOrder=1,
-                    sportType={"sportTypeId": 1, "sportTypeKey": "running"},
-                    workoutSteps=[create_interval_step(self.duration_seconds, 1)],
-                )
-            ],
-        )
+        return CreateRunSpec(
+            name=self.name, duration_seconds=self.duration_seconds
+        ).workout()
 
 
 class Uploaded(BaseModel):
     id: PositiveInt = Field(validation_alias="workoutId")
+
+
+class TemplateRef(BaseModel):
+    workout_id: PositiveInt
 
 
 class ScheduleID(BaseModel):
@@ -80,12 +77,28 @@ class CalendarEditor:
             raise ToolError("calendar_conflict")
         return result
 
+    def create_template(
+        self, client: GarminWrites, request: UUID, spec: CreateRunSpec
+    ) -> TemplateRef:
+        intent = sha256(spec.model_dump_json(exclude_none=True).encode()).hexdigest()
+        existing = self.state.begin_template(request, intent)
+        if existing is None:
+            existing = Uploaded.model_validate(
+                client.upload_running_workout(spec.workout())
+            ).id
+            self.state.finish_template(request, existing)
+        return TemplateRef(workout_id=existing)
+
     def schedule(
-        self, client: GarminWrites, request: UUID, day: date, template: RunSpec | int
+        self,
+        client: GarminWrites,
+        request: UUID,
+        day: date,
+        template: RunSpec | CreateRunSpec | int,
     ) -> ScheduledWorkout:
         payload = (
-            template.model_dump_json()
-            if isinstance(template, RunSpec)
+            template.model_dump_json(exclude_none=True)
+            if not isinstance(template, int)
             else str(template)
         )
         intent = sha256(f"{day}/{payload}".encode()).hexdigest()
@@ -103,7 +116,7 @@ class CalendarEditor:
             Uploaded.model_validate(
                 client.upload_running_workout(template.workout())
             ).id
-            if isinstance(template, RunSpec)
+            if not isinstance(template, int)
             else template
         )
         self.state.uploaded(request, workout_id)

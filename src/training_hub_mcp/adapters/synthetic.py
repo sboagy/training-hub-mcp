@@ -67,6 +67,9 @@ class SyntheticGarmin(GarminReads):
         self._workouts[workout_id] = workout.to_dict() | {"workoutId": workout_id}
         return {"workoutId": workout_id}
 
+    def get_workouts(self, start: int, limit: int) -> list[dict[str, JsonValue]]:
+        return deepcopy(list(self._workouts.values())[start : start + limit])
+
     def get_workout_by_id(self, workout_id: int) -> dict[str, JsonValue]:
         if workout_id not in self._workouts:
             raise GarminConnectNotFoundError()

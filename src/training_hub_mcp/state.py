@@ -424,6 +424,36 @@ class CalendarState:
         if changed != 1:
             raise ToolError("handoff_conflict")
 
+    def begin_template(self, request: UUID, intent: str) -> int | None:
+        # This independent, additive journal is also compatible with older services.
+        with self.transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS template_create_v1 (
+                request_id TEXT PRIMARY KEY, intent TEXT NOT NULL, workout_id INTEGER
+            )""")
+            inserted = db.execute(
+                """INSERT INTO template_create_v1(request_id, intent) VALUES (?, ?)
+                   ON CONFLICT(request_id) DO NOTHING""",
+                (str(request), intent),
+            ).rowcount
+            if inserted:
+                return None
+            row = db.execute(
+                "SELECT intent, workout_id FROM template_create_v1 WHERE request_id=?",
+                (str(request),),
+            ).fetchone()
+            if row["intent"] != intent:
+                raise ToolError("request_id_conflict")
+            if row["workout_id"] is None:
+                raise ToolError("calendar_outcome_unconfirmed")
+            return int(row["workout_id"])
+
+    def finish_template(self, request: UUID, workout_id: int) -> None:
+        with self.transaction() as db:
+            db.execute(
+                "UPDATE template_create_v1 SET workout_id=? WHERE request_id=?",
+                (workout_id, str(request)),
+            )
+
     def begin_create(
         self, request: UUID, intent: str, day: date
     ) -> CreatedSchedule | None:

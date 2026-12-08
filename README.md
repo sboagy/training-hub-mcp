@@ -147,3 +147,40 @@ The laptop live read passed. The next experiment checks Garmin login from a nati
 6. At the end of the approved window, retire the test session. Match the droplet and firewall IDs to the saved run tag, then remove the droplet, firewall and tag with `doctl compute droplet delete`, `doctl compute firewall delete`, and `doctl compute tag delete`. Verify removal. Charges continue while the droplet exists.
 
 See [AGENTS.md](AGENTS.md) for the full local validation commands.
+
+### Structured Garmin running workouts
+
+Use `garmin_create_workout_template` to save a workout in the Garmin library.
+Use `garmin_create_and_schedule_workout` with the same specification and a
+`date_ymd` to save and schedule a new template. Both take a `request_id` UUID
+that stays the same on retries. Use `garmin_schedule_workout` with an existing
+`workout_id` to schedule another occurrence of the exact same template.
+
+For example, this `workout_spec` creates a warmup followed by three intervals:
+
+```json
+{
+  "name": "Practice intervals",
+  "description": "Run on level terrain.",
+  "steps": [
+    {"kind": "warmup", "seconds": 600},
+    {"repetitions": 3, "steps": [
+      {"seconds": 60, "target": {"unit": "watts", "low": 200, "high": 220}},
+      {"kind": "recovery", "seconds": 120, "description": "Easy jog"}
+    ]}
+  ]
+}
+```
+
+Each step ends on time, distance in meters, calories, or a lap-button press.
+Time-only sessions have a calculated duration. Supply `duration_seconds` as an
+estimate for other sessions. Power, heart rate, cadence, speed and pace targets
+can be primary or secondary. A `percent_cp` target requires the athlete's
+known `critical_power_watts` and lower and upper percentages. Garmin receives
+fixed watts and a step note preserving the baseline. Without a known baseline,
+put the original instructions in the workout or step description.
+
+Read a page of saved templates with `garmin_list_workout_templates`. Use
+`garmin_get_workout_template(workout_id)` for the full Garmin document,
+including provider-specific fields, for any sport. Calendar reads also supply
+the workout ID. The edit tool supports name and duration for single-step timed runs.
