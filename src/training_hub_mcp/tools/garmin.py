@@ -14,6 +14,7 @@ from training_hub_mcp.models import (
     ActivityDetails,
     BodyComposition,
     Readiness,
+    ScheduledWorkout,
 )
 
 READ_ONLY = ToolAnnotations(
@@ -27,6 +28,14 @@ def check_dates(start: date, end: date) -> None:
 
 
 def register(server: FastMCP, adapter: GarminAdapter) -> None:
+    @server.tool(annotations=READ_ONLY)
+    async def garmin_get_calendar(
+        start_date: date, end_date: date
+    ) -> list[ScheduledWorkout]:
+        """List scheduled Garmin workouts in an inclusive calendar date range."""
+        check_dates(start_date, end_date)
+        return await adapter.calendar(start_date, end_date)
+
     @server.tool(annotations=READ_ONLY)
     async def garmin_get_daily_readiness(date_ymd: date) -> Readiness:
         """Read sleep, HRV, resting HR, Body Battery and active calories for a day."""

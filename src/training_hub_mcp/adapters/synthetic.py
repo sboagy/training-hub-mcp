@@ -8,6 +8,21 @@ DAY = "2000-01-02"
 
 
 class SyntheticGarmin(GarminReads):
+    def get_scheduled_workouts_by_period(self, start: str, end: str) -> object:
+        if not start <= DAY <= end:
+            return []
+        return [
+            {
+                "calendarDate": DAY,
+                "workoutScheduleId": 12,
+                "workout": {
+                    "workoutId": 4,
+                    "workoutName": "Example workout",
+                    "sportType": {"sportTypeKey": "running"},
+                },
+            }
+        ]
+
     def get_stats(self, day: str) -> object:
         return {
             "activeKilocalories": 125,

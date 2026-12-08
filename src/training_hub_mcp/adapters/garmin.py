@@ -24,11 +24,13 @@ from training_hub_mcp.models import (
     ExerciseSets,
     Hrv,
     Readiness,
+    ScheduledWorkout,
     Sleep,
 )
 
 
 class GarminReads(Protocol):
+    def get_scheduled_workouts_by_period(self, start: str, end: str, /) -> object: ...
     def get_stats(self, cdate: str, /) -> object: ...
     def get_sleep_data(self, cdate: str, /) -> object: ...
     def get_hrv_data(self, cdate: str, /) -> object: ...
@@ -108,6 +110,13 @@ class GarminAdapter:
             )
 
         return await self._read(read)
+
+    async def calendar(self, start: date, end: date) -> list[ScheduledWorkout]:
+        return await self._read(
+            lambda c: TypeAdapter(list[ScheduledWorkout]).validate_python(
+                c.get_scheduled_workouts_by_period(start.isoformat(), end.isoformat())
+            )
+        )
 
     async def activities(
         self, start: date, end: date, sport: str | None

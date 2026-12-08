@@ -39,6 +39,21 @@ class Hrv(Measurement):
     )
 
 
+class ScheduledWorkout(Measurement):
+    day: date = Field(validation_alias="calendarDate")
+    schedule_id: int | None = Field(validation_alias="workoutScheduleId")
+    workout_id: int | None = Field(
+        None, validation_alias=AliasPath("workout", "workoutId")
+    )
+    workout_name: str | None = Field(
+        None, validation_alias=AliasPath("workout", "workoutName")
+    )
+    scheduled_name: str | None = Field(None, validation_alias="newName")
+    sport: str | None = Field(
+        None, validation_alias=AliasPath("workout", "sportType", "sportTypeKey")
+    )
+
+
 class Activity(Measurement):
     activity_id: int = Field(validation_alias="activityId")
     sport: str = Field(

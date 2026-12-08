@@ -1,6 +1,6 @@
 # Training Hub MCP
 
-Training Hub provides Garmin readings to a coach in regular Gemini chat or ChatGPT through a Streamable HTTP MCP connection. Phase 2 exposes daily readiness, activity search, activity details with strength sets, and scale measurements. The coach's Stryd MCP connection is separate. The [architecture plan](docs/development/plans/001-initial-architecture-and-deployment.md) covers subsequent phases.
+Training Hub provides Garmin readings to a coach in regular Gemini chat or ChatGPT through a Streamable HTTP MCP connection. The read-only tools expose scheduled workouts, daily readiness, activity search, activity details with strength sets, and scale measurements. The coach's Stryd MCP connection is separate. The [architecture plan](docs/development/plans/001-initial-architecture-and-deployment.md) covers subsequent phases.
 
 ## Local Docker acceptance
 
@@ -10,7 +10,7 @@ With Docker Compose, curl and uv installed, run from the checkout:
 bash scripts/smoke.sh
 ```
 
-The script builds the locked service, binds to `127.0.0.1:8000`, generates an ephemeral test issuer and exercises all four tools with a separate MCP client. It checks invalid credentials, issuer, audience, expiry, scope, Host, invalid arguments and log redaction, then restarts the container and repeats. It removes the test project and its state at exit. Set `MCP_SMOKE_PORT` if port 8000 is occupied. This test uses synthetic Garmin data. For interactive MCP Inspector testing on loopback, start the same tool surface with a private bearer from 1Password:
+The script builds the locked service, binds to `127.0.0.1:8000`, generates an ephemeral test issuer and exercises all five tools with a separate MCP client. It checks invalid credentials, issuer, audience, expiry, scope, Host, invalid arguments and log redaction, then restarts the container and repeats. It removes the test project and its state at exit. Set `MCP_SMOKE_PORT` if port 8000 is occupied. This test uses synthetic Garmin data. For interactive MCP Inspector testing on loopback, start the same tool surface with a private bearer from 1Password:
 
 ```sh
 MCP_AUTH_MODE=local GARMIN_SOURCE=synthetic \
@@ -18,6 +18,8 @@ MCP_AUTH_MODE=local GARMIN_SOURCE=synthetic \
 ```
 
 Connect Inspector to `http://127.0.0.1:8000/mcp` using Streamable HTTP and the corresponding bearer in its Authorization header.
+
+Use `garmin_get_calendar(start_date, end_date)` to read scheduled workouts for an inclusive date range. It returns the scheduled dates, names, sports and available workout and schedule IDs.
 
 ## Link the coach using Google sign-in
 
@@ -49,7 +51,9 @@ The athlete links Training Hub from the chat client's connected-app settings. Th
 
    In the server terminal, press **Ctrl+C** and run `./scripts/serve-hosted.sh` again with the tunnel still running. The script now adds all six Gemini callbacks to `MCP_CLIENT_REDIRECT_URIS`. Return to the open Gemini dialog, leave **Client ID** and **Client secret** empty, and choose **Next** to finish linking. On subsequent starts, the script reads the saved URL, loads credentials from 1Password using `.env.template`, and reuses the OAuth state at `~/Library/Application Support/training-hub-mcp/phase2/oauth`.
 
-For acceptance, test ChatGPT first, then the standalone Gemini web app. In each linked client, list the four Garmin tools and request readiness for **2000-01-02**. Expected synthetic values include 27,000 seconds of sleep and 125 active kcal. Restart the service with the same state and keys and repeat the call. Record pass/fail only. Close the test tunnel and remove its Google callback when finished.
+For acceptance, test ChatGPT first, then the standalone Gemini web app. In each linked client, list the five Garmin tools and request readiness for **2000-01-02**. Expected synthetic values include 27,000 seconds of sleep and 125 active kcal. Restart the service with the same state and keys and repeat the call. Record pass/fail only. Close the test tunnel and remove its Google callback when retiring the endpoint.
+
+To switch the linked clients to live data on the Mac, first complete the local Garmin login below. Set `GARMIN_SOURCE=live` in the private `.env.hosted` file and restart `./scripts/serve-hosted.sh` with the same public URL and OAuth state. The launcher uses the Garmin session in `~/Library/Application Support/training-hub-mcp/garmin` by default. Set `GARMIN_SOURCE=synthetic` and restart to switch back.
 
 ## Garmin operator login
 
