@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     mcp_bearer_token: SecretStr | None = None
     garmin_source: Literal["live", "synthetic"] = "live"
     garmin_tokenstore: Path = Path("/var/lib/training-hub-mcp/garmin")
+    mcp_calendar_writes: bool = False
+    mcp_calendar_state: Path = Path("/var/lib/training-hub-mcp/calendar.sqlite")
     mcp_fixture_public_key: Path | None = None
 
     def _check_hosted_endpoint(self) -> None:
@@ -57,6 +59,10 @@ class Settings(BaseSettings):
             raise ValueError(
                 "Fixture JWT mode requires synthetic data and a public key"
             )
+        if self.mcp_calendar_writes and (
+            self.mcp_auth_mode != "hosted" or not self.mcp_calendar_state.is_absolute()
+        ):
+            raise ValueError("Hosted calendar writes require an absolute state path")
         if not self.garmin_tokenstore.is_absolute():
             raise ValueError("GARMIN_TOKENSTORE must be an absolute directory")
         return self

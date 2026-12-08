@@ -10,7 +10,7 @@ With Docker Compose, curl and uv installed, run from the checkout:
 bash scripts/smoke.sh
 ```
 
-The script builds the locked service, binds to `127.0.0.1:8000`, generates an ephemeral test issuer and exercises all five read tools with a separate MCP client. It checks invalid credentials, issuer, audience, expiry, scope, Host, invalid arguments and log redaction, then restarts the container and repeats. It removes the test project and its state at exit. Set `MCP_SMOKE_PORT` if port 8000 is occupied. The Docker test also issues a short-lived token with `training:calendar:write`. It creates a five-minute synthetic run, schedules the template twice, moves one occurrence, unschedules both and verifies the template can be scheduled again. The hosted clients and local bearer profile expose the read tools. For interactive MCP Inspector testing on loopback, start the read tools with a private bearer from 1Password:
+The script builds the locked service, binds to `127.0.0.1:8000`, generates an ephemeral test issuer and exercises all five read tools with a separate MCP client. It checks invalid credentials, issuer, audience, expiry, scope, Host, invalid arguments and log redaction, then restarts the container and repeats. It removes the test project and its state at exit. Set `MCP_SMOKE_PORT` if port 8000 is occupied. The Docker test also issues a short-lived token with `training:calendar:write`. It creates a five-minute synthetic run, schedules the template twice, moves one occurrence, unschedules both and verifies the template can be scheduled again. The local bearer profile and default hosted configuration expose the five read tools. For interactive MCP Inspector testing on loopback, start the read tools with a private bearer from 1Password:
 
 ```sh
 MCP_AUTH_MODE=local GARMIN_SOURCE=synthetic \
@@ -54,6 +54,16 @@ The athlete links Training Hub from the chat client's connected-app settings. Th
 For acceptance, test ChatGPT first, then the standalone Gemini web app. In each linked client, list the five Garmin tools and request readiness for **2000-01-02**. Expected synthetic values include 27,000 seconds of sleep and 125 active kcal. Restart the service with the same state and keys and repeat the call. Record pass/fail only. Close the test tunnel and remove its Google callback when retiring the endpoint.
 
 To switch the linked clients to live data on the Mac, first complete the local Garmin login below. Set `GARMIN_SOURCE=live` in the private `.env.hosted` file and restart `./scripts/serve-hosted.sh` with the same public URL and OAuth state. The launcher uses the Garmin session in `~/Library/Application Support/training-hub-mcp/garmin` by default. Set `GARMIN_SOURCE=synthetic` and restart to switch back.
+
+### Give a hosted connector calendar write access
+
+On the Mac, set `MCP_CALENDAR_WRITES=true` in the existing private `.env.hosted` file and restart `./scripts/serve-hosted.sh`. Existing read-only registrations and tokens keep their permissions. The switch makes write access available for new authorizations. Google still receives only the `openid` scope.
+
+1. Add a fresh Training Hub connector registration for the same MCP URL. In a client with a scope field, request `openid training:calendar:write`. A new registration that omits scopes receives both by default when the switch is on. A client that explicitly requests only `openid` gets read access.
+2. On the Training Hub consent page, select **Allow calendar changes**, **Continue with read-only access**, or **Deny**. Complete Google sign-in. Choosing read-only starts a fresh read-only consent request for the same connector.
+3. Ask the connector to list its available Garmin tools. A write grant adds `garmin_create_and_schedule_workout`, `garmin_schedule_workout`, `garmin_reschedule_workout` and `garmin_delete_scheduled_workout`. Listing tools leaves the calendar untouched.
+
+For live Garmin, the launcher keeps the SQLite occurrence journal at `~/Library/Application Support/training-hub-mcp/phase2/calendar.sqlite`. Set `MCP_CALENDAR_STATE` to override the path. Synthetic workouts and their journal last for one server process. To disable hosted writes across all grants, set `MCP_CALENDAR_WRITES=false` and restart. Enabling the switch again restores access for still-valid write grants.
 
 ## Garmin operator login
 

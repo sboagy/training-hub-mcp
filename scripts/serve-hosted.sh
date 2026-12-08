@@ -44,6 +44,8 @@ synthetic) ;;
 	;;
 esac
 export MCP_OAUTH_STATE="${MCP_OAUTH_STATE:-$HOME/Library/Application Support/training-hub-mcp/phase2/oauth}"
+export MCP_CALENDAR_WRITES="${MCP_CALENDAR_WRITES:-false}"
+export MCP_CALENDAR_STATE="${MCP_CALENDAR_STATE:-$HOME/Library/Application Support/training-hub-mcp/phase2/calendar.sqlite}"
 umask 077
 mkdir -p "$MCP_OAUTH_STATE"
 if [[ -x /usr/bin/afplay && -r /System/Library/Sounds/Glass.aiff ]]; then

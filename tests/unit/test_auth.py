@@ -1,18 +1,24 @@
+import base64
 import re
 import secrets
+from hashlib import sha256
+from html import unescape
 from pathlib import Path
 from time import time
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import httpx
 import pytest
 from cryptography.fernet import Fernet
+from mcp.shared.auth import OAuthToken
 from pydantic import ValidationError
 from starlette.types import Receive, Scope, Send
 
 from training_hub_mcp.config import Settings
 from training_hub_mcp.hosted import hosted_auth
-from training_hub_mcp.server import create_http_app
+from training_hub_mcp.server import create_http_app, create_server
+from training_hub_mcp.tools.calendar import WRITE_SCOPE
 
 
 @pytest.fixture
@@ -189,3 +195,237 @@ def test_public_or_live_test_profiles_rejected(overrides: dict[str, str]) -> Non
     values = {"mcp_bearer_token": secrets.token_hex(32)} | overrides
     with pytest.raises(ValidationError):
         Settings.model_validate(values)
+
+
+async def link_test_client(
+    http: httpx.AsyncClient, *, client_id: str, read_only: bool = False
+) -> OAuthToken:
+    verifier = secrets.token_urlsafe(48)
+    challenge = (
+        base64.urlsafe_b64encode(sha256(verifier.encode()).digest())
+        .rstrip(b"=")
+        .decode()
+    )
+    callback = "https://chat.example.invalid/callback"
+    response = await http.get(
+        "/authorize",
+        params={
+            "client_id": client_id,
+            "redirect_uri": callback,
+            "response_type": "code",
+            "state": "fixture",
+            "code_challenge_method": "S256",
+            "code_challenge": challenge,
+        },
+    )
+    consent = httpx.URL(response.headers["location"])
+    page = await http.get(consent)
+    if read_only:
+        assert "Allow calendar changes" in page.text
+        link = re.search(
+            r'<a href="([^"]+)">Continue with read-only access</a>', page.text
+        )
+        assert link is not None
+        response = await http.get(unescape(link[1]))
+        consent = httpx.URL(response.headers["location"])
+        page = await http.get(consent)
+        assert "Allow calendar changes" not in page.text
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text)
+    assert csrf is not None
+    response = await http.post(
+        "/consent",
+        headers={"Origin": str(http.base_url).rstrip("/")},
+        data={
+            "action": "approve",
+            "txn_id": consent.params["txn_id"],
+            "csrf_token": csrf[1],
+        },
+    )
+    google = httpx.URL(response.headers["location"])
+    assert google.params["scope"] == "openid"
+    response = await http.get(
+        "/auth/callback", params={"state": google.params["state"], "code": "fixture"}
+    )
+    code = httpx.URL(response.headers["location"]).params["code"]
+    response = await http.post(
+        "/token",
+        data={
+            "client_id": client_id,
+            "grant_type": "authorization_code",
+            "redirect_uri": callback,
+            "code_verifier": verifier,
+            "code": code,
+        },
+    )
+    response.raise_for_status()
+    return OAuthToken.model_validate(response.json())
+
+
+async def registered_client(http: httpx.AsyncClient) -> str:
+    response = await http.post(
+        "/register",
+        json={
+            "redirect_uris": ["https://chat.example.invalid/callback"],
+            "token_endpoint_auth_method": "none",
+        },
+    )
+    assert response.status_code == 201
+    return str(response.json()["client_id"])
+
+
+async def list_hosted_tools(http: httpx.AsyncClient, token: str) -> set[str]:
+    response = await http.post(
+        "/mcp",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json, text/event-stream",
+        },
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+    )
+    response.raise_for_status()
+    return {tool["name"] for tool in response.json()["result"]["tools"]}
+
+
+@pytest.mark.asyncio
+async def test_hosted_calendar_grants(
+    hosted: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastmcp.server.auth import AccessToken
+    from fastmcp.server.auth.providers.google import GoogleTokenVerifier
+
+    google_tokens = {
+        "access_token": secrets.token_urlsafe(32),
+        "refresh_token": secrets.token_urlsafe(32),
+        "scope": "openid",
+        "expires_in": 3600,
+    }
+    exchange = AsyncMock(return_value=google_tokens)
+    refresh = AsyncMock(return_value=google_tokens)
+    monkeypatch.setattr(
+        "authlib.integrations.httpx_client.AsyncOAuth2Client.fetch_token", exchange
+    )
+    monkeypatch.setattr(
+        "authlib.integrations.httpx_client.AsyncOAuth2Client.refresh_token", refresh
+    )
+    upstream = AccessToken(
+        token=secrets.token_urlsafe(32),
+        client_id="fixture-owner",
+        scopes=["openid", WRITE_SCOPE],
+        expires_at=int(time()) + 3600,
+        claims={"sub": "fixture-owner", "aud": "fixture-client"},
+    )
+    monkeypatch.setattr(
+        GoogleTokenVerifier, "verify_token", AsyncMock(return_value=upstream)
+    )
+    origin = "https://hub.example.invalid"
+    app = create_http_app(hosted)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=origin
+    ) as http:
+        old_client = await registered_client(http)
+        old = await link_test_client(http, client_id=old_client)
+
+    write_settings = hosted.model_copy(update={"mcp_calendar_writes": True})
+    server = create_server(write_settings)
+    app = server.http_app(path="/mcp", stateless_http=True, json_response=True)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=origin
+        ) as http,
+    ):
+        metadata = await http.get("/.well-known/oauth-protected-resource/mcp")
+        assert WRITE_SCOPE in metadata.json()["scopes_supported"]
+        read_tools = await list_hosted_tools(http, old.access_token)
+        write_tool = "garmin_create_and_schedule_workout"
+        assert write_tool not in read_tools
+        assert "garmin_get_calendar" in read_tools
+        relinked = await link_test_client(http, client_id=old_client)
+        assert relinked.scope == "openid"
+        client_id = await registered_client(http)
+        writer = await link_test_client(http, client_id=client_id)
+        assert writer.scope == f"openid {WRITE_SCOPE}"
+        reader = await link_test_client(http, client_id=client_id, read_only=True)
+        assert reader.scope == "openid"
+        assert await list_hosted_tools(http, reader.access_token) == read_tools
+        assert write_tool in await list_hosted_tools(http, writer.access_token)
+        request = {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": write_tool,
+                "arguments": {
+                    "request_id": str(uuid4()),
+                    "date_ymd": "2000-01-03",
+                    "workout_spec": {"name": "Fixture run", "duration_seconds": 300},
+                },
+            },
+        }
+        for bearer, authorized in (
+            (old.access_token, False),
+            (reader.access_token, False),
+            (writer.access_token, True),
+        ):
+            response = await http.post(
+                "/mcp",
+                json=request,
+                headers={
+                    "Authorization": f"Bearer {bearer}",
+                    "Accept": "application/json, text/event-stream",
+                },
+            )
+            response.raise_for_status()
+            reply = response.json()
+            if authorized:
+                assert reply["result"]["structuredContent"]["day"] == "2000-01-03"
+            else:
+                assert "error" in reply or reply["result"]["isError"]
+        assert old.refresh_token
+        denied = await http.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "client_id": old_client,
+                "refresh_token": old.refresh_token,
+                "scope": f"openid {WRITE_SCOPE}",
+            },
+        )
+        assert denied.status_code == 400
+        assert denied.json()["error"] == "invalid_scope"
+        for grant_id, initial, expected in (
+            (old_client, old, "openid"),
+            (client_id, writer, f"openid {WRITE_SCOPE}"),
+        ):
+            assert initial.refresh_token
+            response = await http.post(
+                "/token",
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": grant_id,
+                    "refresh_token": initial.refresh_token,
+                },
+            )
+            response.raise_for_status()
+            renewed = OAuthToken.model_validate(response.json())
+            assert renewed.scope == expected
+            available = await list_hosted_tools(http, renewed.access_token)
+            assert (write_tool in available) == (expected != "openid")
+        assert renewed.refresh_token
+        narrower = await http.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "client_id": client_id,
+                "refresh_token": renewed.refresh_token,
+                "scope": "openid",
+            },
+        )
+        narrower.raise_for_status()
+        read_renewal = OAuthToken.model_validate(narrower.json())
+        assert read_renewal.scope == "openid"
+        assert await list_hosted_tools(http, read_renewal.access_token) == read_tools
+        assert all(
+            call.kwargs["scope"] == "openid" for call in exchange.await_args_list
+        )
+        assert all(call.kwargs["scope"] == "openid" for call in refresh.await_args_list)
