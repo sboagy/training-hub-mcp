@@ -54,4 +54,4 @@ Check that the reported count matches the connected providers. The command verif
 
 On the verified manager, place `smoke-stack.sh` next to `stack.yaml`, load the tested image and run `MCP_RELEASE_IMAGE=<loaded-image> bash smoke-stack.sh` before starting the public service. The rehearsal uses temporary synthetic Swarm secrets, a separate state directory and loopback port 8000. It checks OAuth discovery, the anonymous challenge, process restrictions, replacement and service rollback.
 
-Configure the external five-minute SMS monitor and save the Swarm unlock key before the reboot drill in the [architecture plan](../docs/development/plans/001-initial-architecture-and-deployment.md). Confirm both coaching clients on the public hostname before retiring the Mac endpoint.
+Save the Swarm unlock key in the operator’s private 1Password vault before the reboot drill in the [architecture plan](../docs/development/plans/001-initial-architecture-and-deployment.md). Confirm both coaching clients on the public hostname before retiring the Mac endpoint.
