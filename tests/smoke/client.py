@@ -73,6 +73,7 @@ async def probe(origin: str, token_path: Path) -> None:
         tools = {tool.name: tool for tool in await client.list_tools()}
         expected: dict[str, set[str]] = {
             "garmin_list_due_runs": set(),
+            "list_workout_handoffs": set(),
             "garmin_get_calendar": {"start_date", "end_date"},
             "garmin_get_daily_readiness": {"date_ymd"},
             "garmin_list_activities": {"start_date", "end_date", "sport_type"},
@@ -240,6 +241,12 @@ async def handoff_cycle(client: Client[StreamableHttpTransport]) -> None:
     checked = await client.call_tool("prepare_stryd_handoff", args)
     assert checked.structured_content is not None
     assert checked.structured_content["reported_stryd_id"] == "fixture-destination"
+    outstanding = await client.call_tool("list_workout_handoffs")
+    assert outstanding.structured_content is not None
+    (row,) = outstanding.structured_content["result"]
+    assert row["occurrence_id"] == occurrence
+    assert row["original_schedule_id"] == sid
+    assert row["reported_stryd_id"] == "fixture-destination"
     calendar = await client.call_tool(
         "garmin_get_calendar", {"start_date": day, "end_date": day}
     )
@@ -247,6 +254,25 @@ async def handoff_cycle(client: Client[StreamableHttpTransport]) -> None:
     assert [row["schedule_id"] for row in calendar.structured_content["result"]] == [
         sid
     ]
+
+    observed = await client.call_tool("reconcile_workout_handoff", args)
+    assert observed.structured_content is not None
+    assert observed.structured_content["stage"] == "promoting"
+    assert observed.structured_content["mirror_status"] == "waiting"
+    denied = await client.call_tool(
+        "resolve_workout_handoff",
+        args | {"outcome": "cancelled", "owner_confirmed": False},
+        raise_on_error=False,
+    )
+    assert denied.is_error
+    closed = await client.call_tool(
+        "resolve_workout_handoff",
+        args | {"outcome": "cancelled", "owner_confirmed": True},
+    )
+    assert closed.structured_content is not None
+    assert closed.structured_content["stage"] == "cancelled"
+    empty = await client.call_tool("list_workout_handoffs")
+    assert empty.structured_content == {"result": []}
 
 
 if __name__ == "__main__":

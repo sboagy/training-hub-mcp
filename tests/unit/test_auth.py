@@ -341,6 +341,7 @@ async def test_hosted_calendar_grants(
         write_tool = "garmin_create_and_schedule_workout"
         assert write_tool not in read_tools
         assert "garmin_get_calendar" in read_tools
+        assert "list_workout_handoffs" in read_tools
         relinked = await link_test_client(http, client_id=old_client)
         assert relinked.scope == "openid"
         client_id = await registered_client(http)
@@ -351,6 +352,8 @@ async def test_hosted_calendar_grants(
         assert await list_hosted_tools(http, reader.access_token) == read_tools
         writer_tools = await list_hosted_tools(http, writer.access_token)
         assert write_tool in writer_tools
+        assert "reconcile_workout_handoff" not in writer_tools
+        assert "resolve_workout_handoff" not in writer_tools
         assert "prepare_stryd_handoff" not in writer_tools
         assert "record_stryd_handoff" not in writer_tools
         request = {

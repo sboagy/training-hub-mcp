@@ -7,7 +7,7 @@ import logging
 import os
 import sys
 import weakref
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -25,9 +25,12 @@ from mcp.types import CallToolRequestParams
 from training_hub_mcp.adapters.calendar import CalendarEditor
 from training_hub_mcp.adapters.garmin import GarminAdapter, token_session
 from training_hub_mcp.adapters.handoff import HandoffEditor
+from training_hub_mcp.adapters.recovery import HandoffRecovery
 from training_hub_mcp.adapters.synthetic import (
     SyntheticGarmin,
     fixture_create_arguments,
+    fixture_match_mirror,
+    fixture_original_matches,
 )
 from training_hub_mcp.config import Settings
 from training_hub_mcp.login import garmin_login
@@ -86,36 +89,47 @@ def create_server(settings: Settings) -> FastMCP:
         if settings.garmin_source == "synthetic"
         else lambda: token_session(settings.garmin_tokenstore)
     )
+    scratch = None
+    editor = None
+    recovery = None
+    timezone = settings.mcp_athlete_timezone
+    if settings.mcp_calendar_writes and settings.garmin_source == "live":
+        path = settings.mcp_calendar_state
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        editor = CalendarEditor(CalendarState(path))
+    elif settings.mcp_auth_mode == "fixture-jwt" or settings.mcp_calendar_writes:
+        # The fixture provider and occurrence journal share a disposable lifetime.
+        scratch = TemporaryDirectory(prefix="training-hub-fixture-")
+        editor = CalendarEditor(
+            CalendarState(Path(scratch.name) / "occurrences.sqlite")
+        )
+        if settings.mcp_auth_mode == "fixture-jwt" and timezone is not None:
+            recovery = HandoffRecovery(
+                editor.state,
+                adapter,
+                fixture_match_mirror,
+                timedelta(minutes=settings.mcp_handoff_stale_minutes),
+                fixture_original_matches,
+            )
     server = FastMCP(
         "Training Hub",
         auth=make_auth(settings),
         middleware=[SafeArguments()],
         mask_error_details=True,
+        lifespan=recovery.lifespan if recovery else None,
     )
     register(server, adapter)
-    if settings.mcp_calendar_writes and settings.garmin_source == "live":
-        path = settings.mcp_calendar_state
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        register_calendar(
-            server,
-            adapter,
-            CalendarEditor(CalendarState(path)),
-            settings.mcp_athlete_timezone,
-        )
-    elif settings.mcp_auth_mode == "fixture-jwt" or settings.mcp_calendar_writes:
-        # The fixture provider and occurrence journal share a disposable lifetime.
-        scratch = TemporaryDirectory(prefix="training-hub-fixture-")
-        state = CalendarState(Path(scratch.name) / "occurrences.sqlite")
-        editor = CalendarEditor(state)
-        timezone = settings.mcp_athlete_timezone
+    if editor is not None:
         register_calendar(server, adapter, editor, timezone)
-        if settings.mcp_auth_mode == "fixture-jwt" and timezone is not None:
+        if recovery is not None and timezone is not None:
             register_handoff(
                 server,
                 adapter,
                 HandoffEditor(editor, fixture_create_arguments),
                 timezone,
+                recovery,
             )
+    if scratch is not None:
         weakref.finalize(server, scratch.cleanup)
     return server
 

@@ -4,11 +4,13 @@ import sqlite3
 from collections.abc import Generator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from fastmcp.exceptions import ToolError
+from pydantic import BaseModel
 
 _BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
 
@@ -51,6 +53,55 @@ class Handoff:
     stryd_id: str | None
 
 
+MirrorStatus = Literal[
+    "unchecked",
+    "waiting",
+    "stale",
+    "stale_ambiguous",
+    "matched",
+    "ambiguous",
+    "conflict",
+    "unavailable",
+]
+
+
+TerminalOutcome = Literal["completed", "missed", "cancelled"]
+HandoffStage = Literal[
+    "promoting",
+    "removing_original",
+    "promoted_to_stryd",
+    "completed",
+    "missed",
+    "cancelled",
+]
+
+
+@dataclass(frozen=True)
+class Mirror:
+    schedule_id: int
+    workout_id: int
+    destination_id: str
+    day: date
+
+
+class HandoffStatus(BaseModel):
+    occurrence_id: UUID
+    request_id: UUID
+    day: date
+    original_schedule_id: int
+    original_workout_id: int
+    reported_stryd_id: str | None
+    prepared_at: datetime
+    checked_at: datetime | None
+    stage: HandoffStage
+    linked_schedule_id: int | None
+    linked_workout_id: int | None
+    mirror_day: date | None
+    activity_id: int | None
+    mirror_status: MirrorStatus
+    mirror_schedule_id: int | None
+
+
 class CalendarState:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -90,8 +141,29 @@ class CalendarState:
                     request_id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL,
                     stryd_id TEXT UNIQUE
                 )""")
-                db.execute("PRAGMA user_version=4")
-            elif version != 4:
+            if version in (0, 1, 2, 3, 4):
+                db.execute("""CREATE TABLE mirror_observation (
+                    occurrence_id TEXT PRIMARY KEY REFERENCES handoff(occurrence_id),
+                    prepared_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                    checked_at INTEGER,
+                    mirror_status TEXT NOT NULL DEFAULT 'unchecked',
+                    mirror_schedule_id INTEGER
+                )""")
+                db.execute("""INSERT INTO mirror_observation(occurrence_id)
+                              SELECT occurrence_id FROM handoff""")
+            if version in (0, 1, 2, 3, 4, 5):
+                db.execute(
+                    "ALTER TABLE mirror_observation ADD linked_schedule_id INTEGER"
+                )
+                db.execute(
+                    "ALTER TABLE mirror_observation ADD linked_workout_id INTEGER"
+                )
+                db.execute("ALTER TABLE mirror_observation ADD mirror_day TEXT")
+                db.execute("ALTER TABLE mirror_observation ADD activity_id INTEGER")
+                db.execute("""CREATE UNIQUE INDEX claimed_schedule
+                              ON mirror_observation(linked_schedule_id)""")
+                db.execute("PRAGMA user_version=6")
+            elif version != 6:
                 raise ValueError("Unsupported calendar state version")
 
     @contextmanager
@@ -137,11 +209,15 @@ class CalendarState:
     @staticmethod
     def _handoff(db: sqlite3.Connection, occurrence: UUID) -> Handoff | None:
         row = db.execute(
-            "SELECT request_id, payload, stryd_id FROM handoff WHERE occurrence_id=?",
+            """SELECT h.request_id, h.payload, h.stryd_id, c.status FROM handoff h
+               JOIN occurrence c ON c.request_id=h.occurrence_id
+               WHERE h.occurrence_id=?""",
             (str(occurrence),),
         ).fetchone()
         if row is None:
             return None
+        if row["status"] in ("cancelled", "missed", "completed"):
+            raise ToolError("handoff_closed")
         return Handoff(UUID(row["request_id"]), row["payload"], row["stryd_id"])
 
     def handoff(self, occurrence: UUID) -> Handoff | None:
@@ -178,22 +254,175 @@ class CalendarState:
                 "INSERT INTO handoff(occurrence_id, request_id, payload) VALUES(?,?,?)",
                 (str(occurrence), str(request), payload),
             )
+            db.execute(
+                "INSERT INTO mirror_observation(occurrence_id) VALUES(?)",
+                (str(occurrence),),
+            )
             return Handoff(request, payload, None)
 
-    def record_handoff(self, occurrence: UUID, request: UUID, stryd_id: str) -> None:
-        # This records the coach's readback. Only mirror reconciliation may
-        # subsequently unschedule the original Garmin occurrence.
+    _STATUS = """SELECT h.occurrence_id, h.request_id, c.day, c.status AS stage,
+                c.schedule_id AS original_schedule_id,
+                c.workout_id AS original_workout_id,
+                h.stryd_id AS reported_stryd_id, m.prepared_at, m.checked_at,
+                m.mirror_status, m.mirror_schedule_id, m.linked_schedule_id,
+                m.linked_workout_id, m.mirror_day, m.activity_id
+                FROM handoff h JOIN occurrence c ON c.request_id=h.occurrence_id
+                JOIN mirror_observation m ON m.occurrence_id=h.occurrence_id """
+
+    def open_handoffs(self) -> list[HandoffStatus]:
         with self.transaction() as db:
-            try:
-                changed = db.execute(
-                    """UPDATE handoff SET stryd_id=? WHERE occurrence_id=?
-                       AND request_id=? AND (stryd_id IS NULL OR stryd_id=?)""",
-                    (stryd_id, str(occurrence), str(request), stryd_id),
-                ).rowcount
-            except sqlite3.IntegrityError:
-                raise ToolError("handoff_conflict") from None
-            if changed != 1:
+            rows = db.execute(
+                self._STATUS
+                + """WHERE c.status IN
+                ('promoting','removing_original','promoted_to_stryd')
+                ORDER BY c.day,h.occurrence_id"""
+            )
+            return [HandoffStatus.model_validate(dict(row)) for row in rows]
+
+    def handoff_status(self, occurrence: UUID) -> HandoffStatus:
+        with self.transaction() as db:
+            row = db.execute(
+                self._STATUS + "WHERE c.request_id=?", (str(occurrence),)
+            ).fetchone()
+        if row is None:
+            raise ToolError("occurrence_unavailable")
+        return HandoffStatus.model_validate(dict(row))
+
+    def claim_mirror(self, item: HandoffStatus, mirror: Mirror) -> None:
+        with self.transaction() as db:
+            db.execute(_BEGIN_IMMEDIATE)
+            values = (str(item.occurrence_id), mirror.schedule_id, mirror.workout_id)
+            # A separately tracked Garmin occurrence cannot serve as the mirror.
+            claimed = db.execute(
+                """UPDATE mirror_observation SET linked_schedule_id=?,
+                linked_workout_id=?, mirror_day=? WHERE occurrence_id=?
+                AND (linked_schedule_id IS NULL OR
+                     (linked_schedule_id=? AND linked_workout_id=?))
+                AND NOT EXISTS (SELECT 1 FROM occurrence WHERE schedule_id=?)
+                AND NOT EXISTS (SELECT 1 FROM mirror_observation
+                                WHERE linked_schedule_id=? AND occurrence_id!=?)
+                AND NOT EXISTS (SELECT 1 FROM workout_edit WHERE stage!='done'
+                                AND original_workout=?)""",
+                (
+                    mirror.schedule_id,
+                    mirror.workout_id,
+                    mirror.day.isoformat(),
+                    *values,
+                    mirror.schedule_id,
+                    mirror.schedule_id,
+                    str(item.occurrence_id),
+                    mirror.workout_id,
+                ),
+            )
+            changed = db.execute(
+                """UPDATE occurrence SET status='removing_original'
+                WHERE request_id=? AND status IN ('promoting','removing_original')""",
+                (str(item.occurrence_id),),
+            )
+            if claimed.rowcount != 1 or changed.rowcount != 1:
                 raise ToolError("handoff_conflict")
+            self._record_destination(
+                db, item.occurrence_id, item.request_id, mirror.destination_id
+            )
+
+    def finish_promotion(self, item: HandoffStatus, mirror: Mirror) -> None:
+        with self.transaction() as db:
+            changed = db.execute(
+                """UPDATE occurrence SET status='promoted_to_stryd',
+                version=version+1 WHERE request_id=? AND status='removing_original'
+                AND EXISTS (SELECT 1 FROM mirror_observation WHERE occurrence_id=?
+                    AND linked_schedule_id=? AND linked_workout_id=?)""",
+                (
+                    str(item.occurrence_id),
+                    str(item.occurrence_id),
+                    mirror.schedule_id,
+                    mirror.workout_id,
+                ),
+            )
+            if changed.rowcount != 1:
+                raise ToolError("handoff_conflict")
+            db.execute(
+                """UPDATE mirror_observation SET mirror_status='matched',
+                mirror_schedule_id=?, checked_at=unixepoch() WHERE occurrence_id=?""",
+                (mirror.schedule_id, str(item.occurrence_id)),
+            )
+
+    def resolve_handoff(
+        self,
+        occurrence: UUID,
+        outcome: TerminalOutcome,
+        today: date,
+        activity_id: int | None,
+    ) -> None:
+        with self.transaction() as db:
+            db.execute(_BEGIN_IMMEDIATE)
+            row = db.execute(
+                self._STATUS + "WHERE c.request_id=?", (str(occurrence),)
+            ).fetchone()
+            if row is None:
+                raise ToolError("occurrence_unavailable")
+            item = HandoffStatus.model_validate(dict(row))
+            if item.stage == outcome and item.activity_id == activity_id:
+                return
+            if item.stage not in ("promoting", "promoted_to_stryd"):
+                raise ToolError("occurrence_unavailable")
+            if outcome == "missed" and (item.mirror_day or item.day) >= today:
+                raise ToolError("workout_not_past")
+            if activity_id is not None and outcome != "completed":
+                raise ToolError("invalid_activity_link")
+            db.execute(
+                "UPDATE occurrence SET status=?, version=version+1 WHERE request_id=?",
+                (outcome, str(occurrence)),
+            )
+            db.execute(
+                "UPDATE mirror_observation SET activity_id=? WHERE occurrence_id=?",
+                (activity_id, str(occurrence)),
+            )
+
+    def observe_mirror(
+        self, item: HandoffStatus, status: MirrorStatus, mirror: Mirror | None
+    ) -> None:
+        with self.transaction() as db:
+            db.execute(
+                """UPDATE mirror_observation SET mirror_status=?,
+                       mirror_schedule_id=?, checked_at=unixepoch(),
+                       mirror_day=coalesce(?,mirror_day)
+                       WHERE occurrence_id=? AND EXISTS (
+                       SELECT 1 FROM handoff h JOIN occurrence c
+                       ON c.request_id=h.occurrence_id
+                       WHERE h.request_id=? AND h.stryd_id IS ?
+                       AND c.status=?)""",
+                (
+                    status,
+                    mirror.schedule_id if mirror else None,
+                    mirror.day.isoformat() if mirror else None,
+                    str(item.occurrence_id),
+                    str(item.request_id),
+                    item.reported_stryd_id,
+                    item.stage,
+                ),
+            )
+
+    def record_handoff(self, occurrence: UUID, request: UUID, stryd_id: str) -> None:
+        with self.transaction() as db:
+            self._record_destination(db, occurrence, request, stryd_id)
+
+    @staticmethod
+    def _record_destination(
+        db: sqlite3.Connection, occurrence: UUID, request: UUID, stryd_id: str
+    ) -> None:
+        try:
+            changed = db.execute(
+                """UPDATE handoff SET stryd_id=? WHERE occurrence_id=? AND request_id=?
+                   AND (stryd_id=? OR (stryd_id IS NULL AND EXISTS
+                     (SELECT 1 FROM occurrence WHERE request_id=?
+                      AND status IN ('promoting','removing_original'))))""",
+                (stryd_id, str(occurrence), str(request), stryd_id, str(occurrence)),
+            ).rowcount
+        except sqlite3.IntegrityError:
+            raise ToolError("handoff_conflict") from None
+        if changed != 1:
+            raise ToolError("handoff_conflict")
 
     def begin_create(
         self, request: UUID, intent: str, day: date
@@ -361,8 +590,10 @@ class CalendarState:
                 # An in-place update reaches every occurrence of the template.
                 conflict = db.execute(
                     """SELECT 1 FROM occurrence WHERE workout_id=?
-                       AND status NOT IN ('pending_garmin','cancelled')""",
-                    (workout_id,),
+                       AND status NOT IN ('pending_garmin','cancelled')
+                       UNION ALL SELECT 1 FROM mirror_observation
+                       WHERE linked_workout_id=?""",
+                    (workout_id, workout_id),
                 ).fetchone()
                 if conflict:
                     raise ToolError("occurrence_unavailable")

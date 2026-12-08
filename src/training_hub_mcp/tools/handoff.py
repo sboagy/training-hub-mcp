@@ -10,15 +10,21 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import require_scopes
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import Field, PositiveInt
 
 from training_hub_mcp.adapters.garmin import GarminAdapter
 from training_hub_mcp.adapters.handoff import HandoffEditor, PreparedHandoff
+from training_hub_mcp.adapters.recovery import HandoffRecovery
+from training_hub_mcp.state import HandoffStatus, TerminalOutcome
 from training_hub_mcp.tools.calendar import WRITE_SCOPE
 
 
 def register_handoff(
-    server: FastMCP, adapter: GarminAdapter, handoffs: HandoffEditor, timezone: ZoneInfo
+    server: FastMCP,
+    adapter: GarminAdapter,
+    handoffs: HandoffEditor,
+    timezone: ZoneInfo,
+    recovery: HandoffRecovery,
 ) -> None:
     write = require_scopes(WRITE_SCOPE)
     annotation = ToolAnnotations(destructiveHint=False, idempotentHint=True)
@@ -53,3 +59,31 @@ def register_handoff(
         await anyio.to_thread.run_sync(
             handoffs.calendar.state.record_handoff, occurrence_id, request_id, stryd_id
         )
+
+        recovery.wake.set()
+
+    @server.tool(auth=write)
+    async def reconcile_workout_handoff(occurrence_id: UUID) -> HandoffStatus:
+        """Recheck Garmin and finish a verified handoff in the synthetic profile."""
+        return await recovery.reconcile(occurrence_id)
+
+    @server.tool(auth=write, annotations=annotation)
+    async def resolve_workout_handoff(
+        occurrence_id: UUID,
+        outcome: TerminalOutcome,
+        owner_confirmed: bool,
+        activity_id: PositiveInt | None = None,
+    ) -> HandoffStatus:
+        """Record the owner's confirmed workout outcome in the journal.
+
+        Ask the athlete before calling. This only changes the journal. Supply an
+        activity ID only when the owner identifies it as the completed workout.
+        """
+        if not owner_confirmed:
+            raise ToolError("owner_confirmation_required")
+        today = datetime.now(timezone).date()
+        state = handoffs.calendar.state
+        await anyio.to_thread.run_sync(
+            state.resolve_handoff, occurrence_id, outcome, today, activity_id
+        )
+        return await anyio.to_thread.run_sync(state.handoff_status, occurrence_id)

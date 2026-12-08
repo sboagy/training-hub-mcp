@@ -4,6 +4,7 @@ from datetime import date, datetime
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+import anyio
 from fastmcp import FastMCP
 from fastmcp.server.auth import require_scopes
 from mcp.types import ToolAnnotations
@@ -17,6 +18,7 @@ from training_hub_mcp.adapters.workout_edit import (
     ScheduledRunEditor,
 )
 from training_hub_mcp.models import ScheduledWorkout
+from training_hub_mcp.state import HandoffStatus
 from training_hub_mcp.tools.garmin import READ_ONLY
 
 WRITE_SCOPE = "training:calendar:write"
@@ -30,6 +32,11 @@ def register_calendar(
 ) -> None:
     write = require_scopes(WRITE_SCOPE)
     edits = ScheduledRunEditor(editor)
+
+    @server.tool(annotations=READ_ONLY)
+    async def list_workout_handoffs() -> list[HandoffStatus]:
+        """Recover outstanding workout handoffs and their last Garmin mirror checks."""
+        return await anyio.to_thread.run_sync(editor.state.open_handoffs)
 
     if timezone is not None:
 

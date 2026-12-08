@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     garmin_source: Literal["live", "synthetic"] = "live"
     garmin_tokenstore: Path = Path("/var/lib/training-hub-mcp/garmin")
     mcp_athlete_timezone: ZoneInfo | None = None
+    mcp_handoff_stale_minutes: int = Field(default=60, ge=1)
     mcp_calendar_writes: bool = False
     mcp_calendar_state: Path = Path("/var/lib/training-hub-mcp/calendar.sqlite")
     mcp_fixture_public_key: Path | None = None

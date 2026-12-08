@@ -1,17 +1,19 @@
 """Deterministic offline data for deployment and client acceptance tests."""
 
 from copy import deepcopy
+from datetime import date
 from itertools import count
 
 from fastmcp.exceptions import ToolError
 from garminconnect.exceptions import GarminConnectNotFoundError
 from garminconnect.workout import RunningWorkout
-from pydantic import JsonValue, TypeAdapter
+from pydantic import BaseModel, JsonValue, StrictBool, TypeAdapter
 
-from training_hub_mcp.adapters.calendar import RunSpec
-from training_hub_mcp.adapters.garmin import GarminClient, GarminReads
+from training_hub_mcp.adapters.calendar import CalendarEditor, RunSpec
+from training_hub_mcp.adapters.garmin import GarminClient, GarminReads, read_calendar
 from training_hub_mcp.adapters.workout_edit import TimedRun
 from training_hub_mcp.models import ScheduledWorkout
+from training_hub_mcp.state import HandoffStatus, Mirror, MirrorStatus
 
 DAY = "2000-01-02"
 
@@ -138,3 +140,105 @@ def fixture_create_arguments(
         "date": entry.day.isoformat(),
         "workout": workout.model_dump(mode="json", exclude_unset=True),
     }
+
+
+class _FixtureWorkout(BaseModel):
+    workoutId: int
+    workoutSegments: list[JsonValue]
+    workoutName: str
+    fixtureFromPlan: StrictBool | None = None
+    fixtureDestinationId: str | None = None
+    fixtureSource: str | None = None
+    fixtureRequestId: str | None = None
+
+
+class _FixtureCreate(BaseModel):
+    workout: _FixtureWorkout
+
+
+def fixture_original_matches(
+    client: GarminClient, item: HandoffStatus, payload: str
+) -> bool:
+    expected = _FixtureCreate.model_validate_json(payload).workout
+    actual = _FixtureWorkout.model_validate(
+        client.get_workout_by_id(item.original_workout_id)
+    )
+    return (
+        actual.workoutId == expected.workoutId == item.original_workout_id
+        and actual.workoutName == expected.workoutName
+        and actual.workoutSegments == expected.workoutSegments
+    )
+
+
+def _mirror_candidate(
+    client: GarminClient,
+    item: HandoffStatus,
+    expected: _FixtureWorkout,
+    entry: ScheduledWorkout,
+) -> tuple[MirrorStatus, Mirror | None]:
+    if entry.workout_id is None or entry.schedule_id is None:
+        return "waiting", None
+    actual = _FixtureWorkout.model_validate(client.get_workout_by_id(entry.workout_id))
+    if actual.fixtureSource != "stryd" or actual.fixtureRequestId != str(
+        item.request_id
+    ):
+        return "waiting", None
+    if (
+        actual.fixtureFromPlan is not False
+        or not actual.fixtureDestinationId
+        or actual.workoutId != entry.workout_id
+        or entry.sport != "running"
+        or (
+            item.reported_stryd_id is not None
+            and actual.fixtureDestinationId != item.reported_stryd_id
+        )
+        or actual.workoutSegments != expected.workoutSegments
+    ):
+        return "conflict", None
+    return "matched", Mirror(
+        entry.schedule_id, actual.workoutId, actual.fixtureDestinationId, entry.day
+    )
+
+
+def _mirror_day(client: GarminClient, item: HandoffStatus) -> date | None:
+    if item.stage != "promoted_to_stryd" or item.linked_schedule_id is None:
+        return item.day
+    try:
+        linked = CalendarEditor.entry(client, item.linked_schedule_id)
+    except GarminConnectNotFoundError:
+        return None
+    return linked.day
+
+
+def fixture_match_mirror(
+    client: GarminClient, item: HandoffStatus, payload: str
+) -> tuple[MirrorStatus, Mirror | None]:
+    expected = _FixtureCreate.model_validate_json(payload).workout
+    day = _mirror_day(client, item)
+    if day is None:
+        return "waiting", None
+    entries = read_calendar(client, day, day)
+    found: list[Mirror] = []
+    for entry in entries:
+        if (
+            entry.schedule_id == item.original_schedule_id
+            or entry.workout_id == item.original_workout_id
+            or entry.day != day
+        ):
+            continue
+        status, mirror = _mirror_candidate(client, item, expected, entry)
+        if status == "conflict":
+            return status, None
+        if mirror is not None:
+            found.append(mirror)
+    if len(found) > 1:
+        return "ambiguous", None
+    if not found:
+        return "waiting", None
+    mirror = found[0]
+    if item.linked_schedule_id is not None and (
+        item.linked_schedule_id != mirror.schedule_id
+        or item.linked_workout_id != mirror.workout_id
+    ):
+        return "conflict", None
+    return "matched", mirror
