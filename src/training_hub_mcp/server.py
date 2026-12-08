@@ -6,8 +6,10 @@ import hmac
 import logging
 import os
 import sys
+import weakref
 from datetime import date
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import uvicorn
 from fastmcp import FastMCP
@@ -20,10 +22,13 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools.base import ToolResult
 from mcp.types import CallToolRequestParams
 
+from training_hub_mcp.adapters.calendar import CalendarEditor
 from training_hub_mcp.adapters.garmin import GarminAdapter, token_session
 from training_hub_mcp.adapters.synthetic import SyntheticGarmin
 from training_hub_mcp.config import Settings
 from training_hub_mcp.login import garmin_login
+from training_hub_mcp.state import CalendarState
+from training_hub_mcp.tools.calendar import register_calendar
 from training_hub_mcp.tools.garmin import register
 
 FIXTURE_ISSUER = "urn:training-hub:synthetic-issuer"
@@ -83,6 +88,12 @@ def create_server(settings: Settings) -> FastMCP:
         mask_error_details=True,
     )
     register(server, adapter)
+    if settings.mcp_auth_mode == "fixture-jwt":
+        # The fixture provider and occurrence journal share a disposable lifetime.
+        scratch = TemporaryDirectory(prefix="training-hub-fixture-")
+        state = CalendarState(Path(scratch.name) / "occurrences.sqlite")
+        register_calendar(server, adapter, CalendarEditor(state))
+        weakref.finalize(server, scratch.cleanup)
     return server
 
 

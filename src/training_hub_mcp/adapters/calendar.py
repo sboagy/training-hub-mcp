@@ -1,0 +1,126 @@
+"""Calendar operations for individually tracked running workouts."""
+
+from datetime import date
+from hashlib import sha256
+from uuid import UUID
+
+from fastmcp.exceptions import ToolError
+from garminconnect.exceptions import GarminConnectNotFoundError
+from garminconnect.workout import RunningWorkout, WorkoutSegment, create_interval_step
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+
+from training_hub_mcp.adapters.garmin import GarminWrites
+from training_hub_mcp.models import ScheduledWorkout
+from training_hub_mcp.state import CalendarState
+
+
+class RunSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    name: str = Field(min_length=1, max_length=100, pattern=r"\S")
+    duration_seconds: int = Field(ge=1, le=86400)
+
+    def workout(self) -> RunningWorkout:
+        return RunningWorkout(
+            workoutName=self.name,
+            estimatedDurationInSecs=self.duration_seconds,
+            workoutSegments=[
+                WorkoutSegment(
+                    segmentOrder=1,
+                    sportType={"sportTypeId": 1, "sportTypeKey": "running"},
+                    workoutSteps=[create_interval_step(self.duration_seconds, 1)],
+                )
+            ],
+        )
+
+
+class Uploaded(BaseModel):
+    id: PositiveInt = Field(validation_alias="workoutId")
+
+
+class ScheduleID(BaseModel):
+    id: PositiveInt = Field(validation_alias="workoutScheduleId")
+
+
+class CalendarEditor:
+    def __init__(self, state: CalendarState) -> None:
+        self.state = state
+
+    @staticmethod
+    def entry(client: GarminWrites, schedule_id: int) -> ScheduledWorkout:
+        result = ScheduledWorkout.model_validate(
+            client.get_scheduled_workout_by_id(schedule_id)
+        )
+        if result.schedule_id != schedule_id:
+            raise ToolError("calendar_conflict")
+        return result
+
+    def schedule(
+        self, client: GarminWrites, request: UUID, day: date, template: RunSpec | int
+    ) -> ScheduledWorkout:
+        payload = (
+            template.model_dump_json()
+            if isinstance(template, RunSpec)
+            else str(template)
+        )
+        intent = sha256(f"{day}/{payload}".encode()).hexdigest()
+        previous = self.state.begin_create(request, intent, day)
+        if previous is not None:
+            entry = self.entry(client, previous.schedule_id)
+            if entry.workout_id != previous.workout_id:
+                raise ToolError("calendar_conflict")
+            if previous.verifying:
+                if entry.day != day:
+                    raise ToolError("calendar_conflict")
+                self.state.verified(request)
+            return entry
+        workout_id = (
+            Uploaded.model_validate(
+                client.upload_running_workout(template.workout())
+            ).id
+            if isinstance(template, RunSpec)
+            else template
+        )
+        self.state.uploaded(request, workout_id)
+        result = client.schedule_workout(workout_id, day.isoformat())
+        schedule_id = ScheduleID.model_validate(result).id
+        self.state.scheduled(request, schedule_id)
+        entry = self.entry(client, schedule_id)
+        if entry.workout_id != workout_id or entry.day != day:
+            raise ToolError("calendar_conflict")
+        self.state.verified(request)
+        return entry
+
+    def change(
+        self, client: GarminWrites, schedule_id: int, target: date | None
+    ) -> None:
+        reservation = self.state.reserve(schedule_id, target)
+        try:
+            entry = self.entry(client, schedule_id)
+        except GarminConnectNotFoundError:
+            if target is not None:
+                raise
+            self.state.finish(schedule_id, target)
+            return
+        if entry.workout_id != reservation.workout_id:
+            raise ToolError("calendar_conflict")
+        if target is not None and entry.day == target:
+            self.state.finish(schedule_id, target)
+            return
+        if entry.day != reservation.day:
+            raise ToolError("calendar_conflict")
+        if not reservation.fresh:
+            # A previous request may still be in flight. Only reconcile by observation.
+            raise ToolError("calendar_outcome_unconfirmed")
+        if target is None:
+            client.unschedule_workout(schedule_id)
+            try:
+                self.entry(client, schedule_id)
+            except GarminConnectNotFoundError:
+                self.state.finish(schedule_id, None)
+                return
+            raise ToolError("calendar_outcome_unconfirmed")
+        client.reschedule_workout(schedule_id, target.isoformat())
+        moved = self.entry(client, schedule_id)
+        if moved.workout_id != reservation.workout_id or moved.day != target:
+            raise ToolError("calendar_conflict")
+        self.state.finish(schedule_id, target)

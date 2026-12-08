@@ -4,6 +4,7 @@ import asyncio
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import jwt
@@ -13,6 +14,7 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
 from training_hub_mcp.server import FIXTURE_AUDIENCE, FIXTURE_ISSUER, READ_SCOPE
+from training_hub_mcp.tools.calendar import WRITE_SCOPE
 
 
 def issue(directory: Path) -> None:
@@ -31,6 +33,7 @@ def issue(directory: Path) -> None:
     }
     variants: dict[str, dict[str, object]] = {
         "token": {},
+        "writer": {"scope": f"{READ_SCOPE} {WRITE_SCOPE}"},
         "audience": {"aud": "other"},
         "issuer": {"iss": "other"},
         "expired": {"exp": 1},
@@ -115,7 +118,76 @@ async def probe(origin: str, token_path: Path) -> None:
         )
         assert invalid.is_error
         assert "synthetic-secret-marker" not in str(invalid.content)
+        denied_write = await client.call_tool(
+            "garmin_delete_scheduled_workout", {"schedule_id": 12}, raise_on_error=False
+        )
+        assert denied_write.is_error
+    await calendar_cycle(url, token_path.with_name("writer"))
     print("Authenticated MCP discovery, tool call and rejection checks passed.")
+
+
+async def calendar_cycle(url: str, token_path: Path) -> None:
+    token = await asyncio.to_thread(token_path.read_text)
+    transport = StreamableHttpTransport(
+        url, headers={"Authorization": "Bearer " + token}
+    )
+    async with Client(transport) as client:
+        monday, tuesday, friday = "2000-01-03", "2000-01-04", "2000-01-07"
+
+        async def entries() -> dict[int, str]:
+            result = await client.call_tool(
+                "garmin_get_calendar", {"start_date": monday, "end_date": friday}
+            )
+            assert result.structured_content is not None
+            return {
+                row["schedule_id"]: row["day"]
+                for row in result.structured_content["result"]
+            }
+
+        create = {
+            "date_ymd": monday,
+            "workout_spec": {"name": "Fixture run", "duration_seconds": 300},
+            "request_id": str(uuid4()),
+        }
+        created = await client.call_tool("garmin_create_and_schedule_workout", create)
+        assert created.structured_content is not None
+        first = created.structured_content["schedule_id"]
+        template = created.structured_content["workout_id"]
+        retry = await client.call_tool("garmin_create_and_schedule_workout", create)
+        assert retry.structured_content == created.structured_content
+
+        async def schedule_friday() -> int:
+            result = await client.call_tool(
+                "garmin_schedule_workout",
+                {
+                    "date_ymd": friday,
+                    "workout_id": template,
+                    "request_id": str(uuid4()),
+                },
+            )
+            assert result.structured_content is not None
+            assert result.structured_content["workout_id"] == template
+            return int(result.structured_content["schedule_id"])
+
+        second = await schedule_friday()
+        assert first != second
+        assert await entries() == {first: monday, second: friday}
+        await client.call_tool(
+            "garmin_reschedule_workout", {"schedule_id": first, "date_ymd": tuesday}
+        )
+        assert await entries() == {first: tuesday, second: friday}
+        await client.call_tool(
+            "garmin_delete_scheduled_workout", {"schedule_id": first}
+        )
+        assert await entries() == {second: friday}
+        await client.call_tool(
+            "garmin_delete_scheduled_workout", {"schedule_id": second}
+        )
+        assert await entries() == {}
+        # With every occurrence gone, scheduling again proves the template survived.
+        last = await schedule_friday()
+        await client.call_tool("garmin_delete_scheduled_workout", {"schedule_id": last})
+        assert await entries() == {}
 
 
 if __name__ == "__main__":

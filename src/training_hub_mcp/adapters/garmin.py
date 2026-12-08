@@ -14,6 +14,7 @@ from garminconnect.exceptions import (
     GarminConnectNotFoundError,
     GarminConnectTooManyRequestsError,
 )
+from garminconnect.workout import RunningWorkout
 from pydantic import TypeAdapter
 
 from training_hub_mcp.models import (
@@ -42,6 +43,18 @@ class GarminReads(Protocol):
     def get_weight_snapshot(self, start: str, end: str, /) -> object: ...
 
 
+class GarminWrites(Protocol):
+    def upload_running_workout(self, workout: RunningWorkout, /) -> object: ...
+    def schedule_workout(self, workout_id: int, day: str, /) -> object: ...
+    def get_scheduled_workout_by_id(self, schedule_id: int, /) -> object: ...
+    def reschedule_workout(self, schedule_id: int, day: str, /) -> object: ...
+    def unschedule_workout(self, schedule_id: int, /) -> object: ...
+
+
+class GarminClient(GarminReads, GarminWrites, Protocol):
+    pass
+
+
 class ProviderError(ToolError):
     """Public fixed error code, safe to return in an MCP error."""
 
@@ -55,14 +68,14 @@ def token_session(directory: Path) -> Garmin:
 
 
 class GarminAdapter:
-    def __init__(self, connect: Callable[[], GarminReads]) -> None:
+    def __init__(self, connect: Callable[[], GarminClient]) -> None:
         self.connect = connect
-        self._client: GarminReads | None = None
+        self._client: GarminClient | None = None
         self._lock = anyio.Lock()
         self._retry_at = 0.0
         self._reason = "provider_unavailable"
 
-    async def _read[T](self, operation: Callable[[GarminReads], T]) -> T:
+    async def call[T](self, operation: Callable[[GarminClient], T]) -> T:
         def execute() -> T:
             if self._client is None:
                 self._client = self.connect()
@@ -73,6 +86,8 @@ class GarminAdapter:
                 raise ProviderError(self._reason)
             try:
                 return await anyio.to_thread.run_sync(execute)
+            except ToolError:
+                raise
             except GarminConnectNotFoundError:
                 raise ProviderError("not_found") from None
             except GarminConnectAuthenticationError:
@@ -109,10 +124,10 @@ class GarminAdapter:
                 else None,
             )
 
-        return await self._read(read)
+        return await self.call(read)
 
     async def calendar(self, start: date, end: date) -> list[ScheduledWorkout]:
-        return await self._read(
+        return await self.call(
             lambda c: TypeAdapter(list[ScheduledWorkout]).validate_python(
                 c.get_scheduled_workouts_by_period(start.isoformat(), end.isoformat())
             )
@@ -121,7 +136,7 @@ class GarminAdapter:
     async def activities(
         self, start: date, end: date, sport: str | None
     ) -> list[Activity]:
-        return await self._read(
+        return await self.call(
             lambda c: TypeAdapter(list[Activity]).validate_python(
                 c.get_activities_by_date(start.isoformat(), end.isoformat(), sport)
             )
@@ -138,10 +153,10 @@ class GarminAdapter:
             )
             return ActivityDetails(activity=activity, exercise_sets=sets)
 
-        return await self._read(read)
+        return await self.call(read)
 
     async def composition(self, start: date, end: date) -> BodyComposition:
-        return await self._read(
+        return await self.call(
             lambda c: BodyComposition.model_validate(
                 c.get_weight_snapshot(start.isoformat(), end.isoformat())
             )

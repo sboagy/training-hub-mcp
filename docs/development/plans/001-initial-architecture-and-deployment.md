@@ -127,6 +127,9 @@ Garmin and container acceptance, 2026-12-07. Live login and a fresh-container re
 * **Acceptance:** Use ChatGPT to link the account, initialize, discover tools and invoke a read-only tool over HTTPS. Confirm that the standalone Gemini app can run the same flow before primary-client rollout. Unauthenticated requests return 401 and unexpected hosts are rejected. Verify that a public host or tunnel URL plus local static-token mode fails settings validation before listening, even if the socket binds to loopback. Offline tests cover all four tools, successful session reuse, MFA, expiration, 429 backoff, concurrent reads, absence of weight/profile writes, and absence of the marker from errors and logs.
 
 ### Phase 3: Garmin Calendar CRUD & Rolling Stryd Handoff State (PR #3)
+
+Calendar acceptance, 2026-12-07. The local Docker MCP test passed with a synthetic write-scoped client and independently targeted two occurrences of one running workout. An operator-run live check from local Docker also passed: Garmin created one disposable template, scheduled it twice, moved one occurrence, and returned the original calendar after both test entries were unscheduled. Reading the library confirmed the template survived. Hosted calendar write authorization, template editing and Stryd handoffs remain pending.
+
 * Implement Garmin workout creation, scheduling, listing, and deletion tools:
   * `garmin_get_calendar(start_date, end_date)`
   * `garmin_create_and_schedule_workout(date_ymd, workout_spec)`

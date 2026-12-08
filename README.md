@@ -10,7 +10,7 @@ With Docker Compose, curl and uv installed, run from the checkout:
 bash scripts/smoke.sh
 ```
 
-The script builds the locked service, binds to `127.0.0.1:8000`, generates an ephemeral test issuer and exercises all five tools with a separate MCP client. It checks invalid credentials, issuer, audience, expiry, scope, Host, invalid arguments and log redaction, then restarts the container and repeats. It removes the test project and its state at exit. Set `MCP_SMOKE_PORT` if port 8000 is occupied. This test uses synthetic Garmin data. For interactive MCP Inspector testing on loopback, start the same tool surface with a private bearer from 1Password:
+The script builds the locked service, binds to `127.0.0.1:8000`, generates an ephemeral test issuer and exercises all five read tools with a separate MCP client. It checks invalid credentials, issuer, audience, expiry, scope, Host, invalid arguments and log redaction, then restarts the container and repeats. It removes the test project and its state at exit. Set `MCP_SMOKE_PORT` if port 8000 is occupied. The Docker test also issues a short-lived token with `training:calendar:write`. It creates a five-minute synthetic run, schedules the template twice, moves one occurrence, unschedules both and verifies the template can be scheduled again. The hosted clients and local bearer profile expose the read tools. For interactive MCP Inspector testing on loopback, start the read tools with a private bearer from 1Password:
 
 ```sh
 MCP_AUTH_MODE=local GARMIN_SOURCE=synthetic \

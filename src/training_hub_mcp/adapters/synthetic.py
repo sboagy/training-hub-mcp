@@ -1,6 +1,9 @@
 """Deterministic offline data for deployment and client acceptance tests."""
 
+from itertools import count
+
 from garminconnect.exceptions import GarminConnectNotFoundError
+from garminconnect.workout import RunningWorkout
 
 from training_hub_mcp.adapters.garmin import GarminReads
 
@@ -8,20 +11,51 @@ DAY = "2000-01-02"
 
 
 class SyntheticGarmin(GarminReads):
+    def __init__(self) -> None:
+        self._workouts = {4: "Example workout"}
+        self._scheduled = {12: (4, DAY)}
+        self._workout_ids = count(5)
+        self._schedule_ids = count(13)
+
     def get_scheduled_workouts_by_period(self, start: str, end: str) -> object:
-        if not start <= DAY <= end:
-            return []
         return [
-            {
-                "calendarDate": DAY,
-                "workoutScheduleId": 12,
-                "workout": {
-                    "workoutId": 4,
-                    "workoutName": "Example workout",
-                    "sportType": {"sportTypeKey": "running"},
-                },
-            }
+            self.get_scheduled_workout_by_id(sid)
+            for sid, (_, day) in self._scheduled.items()
+            if start <= day <= end
         ]
+
+    def get_scheduled_workout_by_id(self, schedule_id: int) -> object:
+        if schedule_id not in self._scheduled:
+            raise GarminConnectNotFoundError()
+        workout_id, day = self._scheduled[schedule_id]
+        return {
+            "calendarDate": day,
+            "workoutScheduleId": schedule_id,
+            "workout": {
+                "workoutId": workout_id,
+                "workoutName": self._workouts[workout_id],
+                "sportType": {"sportTypeKey": "running"},
+            },
+        }
+
+    def upload_running_workout(self, workout: RunningWorkout) -> object:
+        workout_id = next(self._workout_ids)
+        self._workouts[workout_id] = workout.workoutName
+        return {"workoutId": workout_id}
+
+    def schedule_workout(self, workout_id: int, day: str) -> object:
+        if workout_id not in self._workouts:
+            raise GarminConnectNotFoundError()
+        schedule_id = next(self._schedule_ids)
+        self._scheduled[schedule_id] = (workout_id, day)
+        return self.get_scheduled_workout_by_id(schedule_id)
+
+    def reschedule_workout(self, schedule_id: int, day: str) -> None:
+        workout_id, _ = self._scheduled[schedule_id]
+        self._scheduled[schedule_id] = (workout_id, day)
+
+    def unschedule_workout(self, schedule_id: int) -> None:
+        del self._scheduled[schedule_id]
 
     def get_stats(self, day: str) -> object:
         return {
