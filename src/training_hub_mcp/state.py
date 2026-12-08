@@ -595,6 +595,30 @@ class CalendarState:
                 row["schedule_id"],
             )
 
+    @staticmethod
+    def _check_template_available(db: sqlite3.Connection, workout_id: int) -> None:
+        conflict = db.execute(
+            """SELECT 1 FROM occurrence WHERE workout_id=?
+               AND status NOT IN ('pending_garmin','cancelled')
+               UNION ALL SELECT 1 FROM mirror_observation WHERE linked_workout_id=?
+               UNION ALL SELECT 1 FROM workout_edit
+               WHERE original_workout=? AND stage!='done'""",
+            (workout_id, workout_id, workout_id),
+        ).fetchone()
+        if conflict:
+            raise ToolError("occurrence_unavailable")
+
+    def begin_library_edit(self, request: UUID, intent: str, workout_id: int) -> None:
+        # Zero denotes a library operation with no originating calendar occurrence.
+        with self.transaction() as db:
+            db.execute(_BEGIN_IMMEDIATE)
+            self._check_template_available(db, workout_id)
+            db.execute(
+                """INSERT INTO workout_edit
+                   VALUES (?, ?, 0, ?, 0, 'ready_to_update', ?, 0)""",
+                (str(request), intent, workout_id, workout_id),
+            )
+
     def begin_edit(
         self,
         request: UUID,
@@ -618,15 +642,7 @@ class CalendarState:
                     raise ToolError("preview_and_confirm_copy_first")
             else:
                 # An in-place update reaches every occurrence of the template.
-                conflict = db.execute(
-                    """SELECT 1 FROM occurrence WHERE workout_id=?
-                       AND status NOT IN ('pending_garmin','cancelled')
-                       UNION ALL SELECT 1 FROM mirror_observation
-                       WHERE linked_workout_id=?""",
-                    (workout_id, workout_id),
-                ).fetchone()
-                if conflict:
-                    raise ToolError("occurrence_unavailable")
+                self._check_template_available(db, workout_id)
             row = db.execute(
                 """UPDATE occurrence SET status='editing', version=version+1
                    WHERE schedule_id=? AND workout_id=? AND day=?
@@ -670,7 +686,13 @@ class CalendarState:
             ).fetchone()
             if row is None:
                 raise ToolError("occurrence_unavailable")
-            if next_stage == "done":
+            if next_stage == "done" and row["original_schedule"] == 0:
+                db.execute(
+                    """UPDATE occurrence SET version=version+1 WHERE workout_id=?
+                       AND status='pending_garmin'""",
+                    (row["workout_id"],),
+                )
+            elif next_stage == "done":
                 changed = db.execute(
                     """UPDATE occurrence SET status='pending_garmin',
                        workout_id=?, schedule_id=? WHERE schedule_id=? AND workout_id=?

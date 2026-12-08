@@ -1,4 +1,4 @@
-"""Edit a simple timed run and retain the identity of its local occurrence."""
+"""Edit a structured run and retain the identity of its local occurrence."""
 
 from datetime import date
 from hashlib import sha256
@@ -13,9 +13,11 @@ from training_hub_mcp.adapters.calendar import (
     CalendarEditor,
     RunSpec,
     ScheduleID,
+    TemplateRef,
     Uploaded,
 )
 from training_hub_mcp.adapters.garmin import GarminWrites
+from training_hub_mcp.adapters.run_edit import RunEditSpec, read_edit
 from training_hub_mcp.state import WorkoutEdit
 
 EditScope = Literal["preview", "confirmed_date_copy", "saved_template"]
@@ -87,6 +89,24 @@ class ScheduledRunEditor:
         self.calendar = calendar
         self.state = calendar.state
 
+    def library(
+        self, client: GarminWrites, request: UUID, wid: int, spec: RunEditSpec
+    ) -> TemplateRef:
+        intent = sha256(
+            f"library/{wid}/{spec.model_dump_json(exclude_unset=True)}".encode()
+        ).hexdigest()
+        edit = self.state.edit(request, intent)
+        if edit is None:
+            read_edit(client, wid, spec)
+            self.state.begin_library_edit(request, intent, wid)
+        while True:
+            edit = self.state.edit(request, intent)
+            if edit is None:
+                raise ToolError("occurrence_unavailable")
+            if edit.stage == "done":
+                return TemplateRef(workout_id=wid)
+            self.update(client, request, edit, spec, copy=False)
+
     def check_entry(
         self, client: GarminWrites, schedule_id: int, workout_id: int, day: date
     ) -> None:
@@ -100,19 +120,21 @@ class ScheduledRunEditor:
         request: UUID,
         schedule_id: int,
         day: date,
-        spec: RunSpec,
+        spec: RunSpec | RunEditSpec,
         scope: EditScope,
     ) -> EditResult:
+        if isinstance(spec, RunSpec):
+            spec = RunEditSpec.model_validate(spec.model_dump())
         copy = scope == "confirmed_date_copy"
         intended_scope = "confirmed_date_copy" if scope == "preview" else scope
         intent = sha256(
-            f"{schedule_id}/{day}/{intended_scope}/{spec.model_dump_json()}".encode()
+            f"{schedule_id}/{day}/{intended_scope}/{spec.model_dump_json(exclude_unset=True)}".encode()
         ).hexdigest()
         edit = self.state.edit(request, intent) if scope != "preview" else None
         if edit is None:
             wid, version, siblings = self.state.edit_source(schedule_id, day)
             self.check_entry(client, schedule_id, wid, day)
-            TimedRun.read(client, wid)
+            read_edit(client, wid, spec)
             if scope == "preview":
                 self.state.offer_copy(request, intent, wid, version)
                 return EditResult(
@@ -144,7 +166,7 @@ class ScheduledRunEditor:
         edit: WorkoutEdit,
         original: int,
         day: date,
-        spec: RunSpec,
+        spec: RunEditSpec,
         *,
         copy: bool,
     ) -> None:
@@ -152,8 +174,9 @@ class ScheduledRunEditor:
         match edit.stage:
             case "ready_to_copy":
                 self.check_entry(client, original, edit.original_workout, day)
+                name, _ = read_edit(client, wid, spec)
                 self.state.advance_edit(request, edit.stage, "copying")
-                copied = Uploaded.model_validate(client.copy_workout(wid, spec.name)).id
+                copied = Uploaded.model_validate(client.copy_workout(wid, name)).id
                 if copied == wid:
                     raise ToolError("calendar_conflict")
                 self.state.advance_edit(
@@ -184,22 +207,19 @@ class ScheduledRunEditor:
         client: GarminWrites,
         request: UUID,
         edit: WorkoutEdit,
-        spec: RunSpec,
+        spec: RunEditSpec,
         *,
         copy: bool,
     ) -> None:
         wid = edit.workout_id
-        run = TimedRun.read(client, wid)
-        if run.matches(spec):
+        _, payload = read_edit(client, wid, spec)
+        if payload is None:
             self.state.advance_edit(
                 request, edit.stage, "ready_to_schedule" if copy else "done"
             )
         elif edit.stage == "ready_to_update":
-            run.workoutName = spec.name
-            run.estimatedDurationInSecs = spec.duration_seconds
-            run.step.endConditionValue = spec.duration_seconds
             self.state.advance_edit(request, edit.stage, "updating")
-            client.update_workout(wid, run.model_dump_json(exclude_unset=True))
+            client.update_workout(wid, payload)
         else:
             raise ToolError("calendar_outcome_unconfirmed")
 
@@ -210,10 +230,11 @@ class ScheduledRunEditor:
         edit: WorkoutEdit,
         original: int,
         day: date,
-        spec: RunSpec,
+        spec: RunEditSpec,
     ) -> None:
         self.check_entry(client, edit.schedule_id, edit.workout_id, day)
-        if not TimedRun.read(client, edit.workout_id).matches(spec):
+        _, outstanding = read_edit(client, edit.workout_id, spec)
+        if outstanding is not None:
             raise ToolError("calendar_conflict")
         try:
             self.check_entry(client, original, edit.original_workout, day)

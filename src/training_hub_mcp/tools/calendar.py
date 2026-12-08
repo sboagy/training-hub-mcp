@@ -13,10 +13,10 @@ from pydantic import PositiveInt
 from training_hub_mcp.adapters.calendar import (
     CalendarEditor,
     DueRun,
-    RunSpec,
     TemplateRef,
 )
 from training_hub_mcp.adapters.garmin import GarminAdapter
+from training_hub_mcp.adapters.run_edit import RunEditSpec
 from training_hub_mcp.adapters.run_template import CreateRunSpec
 from training_hub_mcp.adapters.workout_edit import (
     EditResult,
@@ -99,14 +99,28 @@ def register_calendar(
         await adapter.call(lambda c: editor.change(c, schedule_id, None))
 
     @server.tool(auth=write)
+    async def garmin_edit_workout_template(
+        workout_id: PositiveInt, workout_spec: RunEditSpec, request_id: UUID
+    ) -> TemplateRef:
+        """Edit a saved running template in place, including unscheduled templates.
+        This changes ALL dates using it. Use only for an explicit library-wide edit.
+        Read the template first for stepOrder values. For one date use
+        garmin_edit_scheduled_workout. Reuse the same request ID on retry.
+        """
+        return await adapter.call(
+            lambda c: edits.library(c, request_id, workout_id, workout_spec)
+        )
+
+    @server.tool(auth=write)
     async def garmin_edit_scheduled_workout(
         schedule_id: PositiveInt,
         date_ymd: date,
-        workout_spec: RunSpec,
+        workout_spec: RunEditSpec,
         request_id: UUID,
         apply_to: EditScope = "preview",
     ) -> EditResult:
-        """Edit name/duration of a tracked, single-step timed run. Preview first.
+        """Edit a tracked structured run. Read its template before selecting stepOrder
+        values. Use step_edits for individual steps and steps for a full replacement.
 
         For one date, offer a separate copy and wait for the athlete's permission
         before confirmed_date_copy with identical arguments and request ID.

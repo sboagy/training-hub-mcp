@@ -81,7 +81,7 @@ On the Mac, set `MCP_CALENDAR_WRITES=true` in the existing private `.env.hosted`
 
 1. Add a fresh Training Hub connector registration for the same MCP URL. In a client with a scope field, request `openid training:calendar:write`. A new registration that omits scopes receives both by default when the switch is on. A client that explicitly requests only `openid` gets read access.
 2. On the Training Hub consent page, select **Allow calendar changes**, **Continue with read-only access**, or **Deny**. Complete Google sign-in. Choosing read-only starts a fresh read-only consent request for the same connector.
-3. Ask the connector to list its available Garmin tools. A write grant adds `garmin_create_and_schedule_workout`, `garmin_schedule_workout`, `garmin_reschedule_workout`, `garmin_delete_scheduled_workout` and `garmin_edit_scheduled_workout`. Listing tools leaves the calendar untouched.
+3. Ask the connector to list its available Garmin tools. A write grant adds `garmin_edit_workout_template`, `garmin_create_workout_template`, `garmin_create_and_schedule_workout`, `garmin_schedule_workout`, `garmin_reschedule_workout`, `garmin_delete_scheduled_workout` and `garmin_edit_scheduled_workout`. Listing tools leaves the calendar untouched.
 
 For an edit such as “make Tuesday’s run 40 minutes,” the coach previews the change and offers a separate copy for Tuesday. The preview lists other dates recorded in Training Hub for the same saved workout. Garmin can also have dates scheduled outside Training Hub. After the athlete agrees, the coach submits the same schedule ID, original date, workout name, duration, and request ID with `apply_to=confirmed_date_copy`. Training Hub verifies the edited copy on the calendar before removing the original occurrence. Use the returned schedule ID for further changes to that date. For an explicit request to change the saved workout on every date, `apply_to=saved_template` edits it in place.
 
@@ -183,4 +183,22 @@ put the original instructions in the workout or step description.
 Read a page of saved templates with `garmin_list_workout_templates`. Use
 `garmin_get_workout_template(workout_id)` for the full Garmin document,
 including provider-specific fields, for any sport. Calendar reads also supply
-the workout ID. The edit tool supports name and duration for single-step timed runs.
+the workout ID. For one tracked calendar date, use `garmin_edit_scheduled_workout` to preview
+the change and confirm a separate copy. To change a saved running template for
+all dates (including a template with no scheduled dates), use
+`garmin_edit_workout_template` with its library ID.
+
+Both edit tools accept partial changes. For example, after reading the template
+above, this `workout_spec` changes only the power range of its work interval:
+
+```json
+{"step_edits": [{"step_order": 3, "target": {"unit": "watts", "low": 210, "high": 230}}]}
+```
+
+Use Garmin's returned `stepOrder`, including inside repeats. Omitted fields
+retain their values. Set a description or target to `null` to clear it. A
+repeat edit accepts `repetitions` and `skip_last_rest`. To add, remove, or
+reorder intervals, supply the complete new sequence in `steps` using the same
+format as creation. For a multi-segment run, select the `segment_order`.
+Changes to the timing of mixed or open steps require a workout-wide
+`duration_seconds` estimate. Use the same request UUID for retries.

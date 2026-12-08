@@ -283,6 +283,23 @@ async def structured_templates(client: Client[StreamableHttpTransport]) -> None:
         interval = group["workoutSteps"][0]
         assert interval["description"] == "Form cue"
         assert (interval["targetValueOne"], interval["targetValueTwo"]) == (110, 130)
+    changed = await client.call_tool(
+        "garmin_edit_workout_template",
+        {
+            "workout_id": wid,
+            "workout_spec": {
+                "step_edits": [{"step_order": 3, "seconds": 45, "target": None}]
+            },
+            "request_id": str(uuid4()),
+        },
+    )
+    assert changed.structured_content == {"workout_id": wid}
+    reread = await client.call_tool("garmin_get_workout_template", {"workout_id": wid})
+    doc = reread.structured_content
+    assert doc is not None and doc["estimatedDurationInSecs"] == 300
+    interval = doc["workoutSegments"][0]["workoutSteps"][1]["workoutSteps"][0]
+    assert interval["description"] == "Form cue"
+    assert interval["targetValueOne"] is None
     await client.call_tool(
         "garmin_delete_scheduled_workout",
         {"schedule_id": scheduled.structured_content["schedule_id"]},
