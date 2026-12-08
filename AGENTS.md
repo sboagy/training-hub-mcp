@@ -29,8 +29,8 @@ Each subsequent phase gets a separate review.
   Never change Stryd account settings, including athlete weight, Critical Power,
   zones and preferences, or sync scale measurements into Stryd. Also exclude
   gear creation and completed-activity writes, including pairing and unpairing.
-  Verify that scopes or enforced per-tool controls exclude every other write
-  before enabling handoffs and whenever the connector catalog or grant changes.
+  The coaching client owns its Stryd connection. Live Stryd permissions and
+  retry checks are deferred. Validate server handoffs with synthetic fixtures.
 - Validate environment settings, MCP inputs, provider responses and parsed CSV
   rows with typed Pydantic v2 models at their boundaries. Carry validated types
   through the application. Translate upstream, MFA and expired-session errors

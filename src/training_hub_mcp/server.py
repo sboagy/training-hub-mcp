@@ -24,12 +24,17 @@ from mcp.types import CallToolRequestParams
 
 from training_hub_mcp.adapters.calendar import CalendarEditor
 from training_hub_mcp.adapters.garmin import GarminAdapter, token_session
-from training_hub_mcp.adapters.synthetic import SyntheticGarmin
+from training_hub_mcp.adapters.handoff import HandoffEditor
+from training_hub_mcp.adapters.synthetic import (
+    SyntheticGarmin,
+    fixture_create_arguments,
+)
 from training_hub_mcp.config import Settings
 from training_hub_mcp.login import garmin_login
 from training_hub_mcp.state import CalendarState
 from training_hub_mcp.tools.calendar import register_calendar
 from training_hub_mcp.tools.garmin import register
+from training_hub_mcp.tools.handoff import register_handoff
 
 FIXTURE_ISSUER = "urn:training-hub:synthetic-issuer"
 FIXTURE_AUDIENCE = "urn:training-hub:smoke"
@@ -101,9 +106,16 @@ def create_server(settings: Settings) -> FastMCP:
         # The fixture provider and occurrence journal share a disposable lifetime.
         scratch = TemporaryDirectory(prefix="training-hub-fixture-")
         state = CalendarState(Path(scratch.name) / "occurrences.sqlite")
-        register_calendar(
-            server, adapter, CalendarEditor(state), settings.mcp_athlete_timezone
-        )
+        editor = CalendarEditor(state)
+        timezone = settings.mcp_athlete_timezone
+        register_calendar(server, adapter, editor, timezone)
+        if settings.mcp_auth_mode == "fixture-jwt" and timezone is not None:
+            register_handoff(
+                server,
+                adapter,
+                HandoffEditor(editor, fixture_create_arguments),
+                timezone,
+            )
         weakref.finalize(server, scratch.cleanup)
     return server
 

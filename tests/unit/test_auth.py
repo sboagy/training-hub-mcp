@@ -325,7 +325,8 @@ async def test_hosted_calendar_grants(
         old_client = await registered_client(http)
         old = await link_test_client(http, client_id=old_client)
 
-    write_settings = hosted.model_copy(update={"mcp_calendar_writes": True})
+    monkeypatch.setenv("MCP_ATHLETE_TIMEZONE", "America/New_York")
+    write_settings = Settings(mcp_calendar_writes=True)
     server = create_server(write_settings)
     app = server.http_app(path="/mcp", stateless_http=True, json_response=True)
     async with (
@@ -348,7 +349,10 @@ async def test_hosted_calendar_grants(
         reader = await link_test_client(http, client_id=client_id, read_only=True)
         assert reader.scope == "openid"
         assert await list_hosted_tools(http, reader.access_token) == read_tools
-        assert write_tool in await list_hosted_tools(http, writer.access_token)
+        writer_tools = await list_hosted_tools(http, writer.access_token)
+        assert write_tool in writer_tools
+        assert "prepare_stryd_handoff" not in writer_tools
+        assert "record_stryd_handoff" not in writer_tools
         request = {
             "jsonrpc": "2.0",
             "id": 2,

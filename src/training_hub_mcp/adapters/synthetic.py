@@ -3,12 +3,15 @@
 from copy import deepcopy
 from itertools import count
 
+from fastmcp.exceptions import ToolError
 from garminconnect.exceptions import GarminConnectNotFoundError
 from garminconnect.workout import RunningWorkout
 from pydantic import JsonValue, TypeAdapter
 
 from training_hub_mcp.adapters.calendar import RunSpec
-from training_hub_mcp.adapters.garmin import GarminReads
+from training_hub_mcp.adapters.garmin import GarminClient, GarminReads
+from training_hub_mcp.adapters.workout_edit import TimedRun
+from training_hub_mcp.models import ScheduledWorkout
 
 DAY = "2000-01-02"
 
@@ -122,3 +125,16 @@ class SyntheticGarmin(GarminReads):
             if start <= DAY <= end
             else []
         }
+
+
+def fixture_create_arguments(
+    client: GarminClient, entry: ScheduledWorkout
+) -> dict[str, JsonValue]:
+    """Synthetic destination contract for offline acceptance of the handoff protocol."""
+    if entry.workout_id is None:
+        raise ToolError("calendar_conflict")
+    workout = TimedRun.read(client, entry.workout_id)
+    return {
+        "date": entry.day.isoformat(),
+        "workout": workout.model_dump(mode="json", exclude_unset=True),
+    }

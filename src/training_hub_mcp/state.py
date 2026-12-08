@@ -10,6 +10,8 @@ from uuid import UUID
 
 from fastmcp.exceptions import ToolError
 
+_BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
+
 
 @dataclass(frozen=True)
 class Reservation:
@@ -34,12 +36,27 @@ class WorkoutEdit:
     schedule_id: int
 
 
+@dataclass(frozen=True)
+class HandoffSource:
+    schedule_id: int
+    workout_id: int
+    day: date
+    version: int
+
+
+@dataclass(frozen=True)
+class Handoff:
+    request_id: UUID
+    payload: str
+    stryd_id: str | None
+
+
 class CalendarState:
     def __init__(self, path: Path) -> None:
         self.path = path
         with self.transaction() as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.execute("BEGIN IMMEDIATE")
+            db.execute(_BEGIN_IMMEDIATE)
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
                 db.execute(
@@ -67,8 +84,14 @@ class CalendarState:
                 db.execute("""CREATE TABLE workout_edit_offer (
                     request_id TEXT PRIMARY KEY, intent TEXT NOT NULL,
                     workout_id INTEGER NOT NULL, version INTEGER NOT NULL)""")
-                db.execute("PRAGMA user_version=3")
-            elif version != 3:
+            if version in (0, 1, 2, 3):
+                db.execute("""CREATE TABLE handoff (
+                    occurrence_id TEXT PRIMARY KEY REFERENCES occurrence(request_id),
+                    request_id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL,
+                    stryd_id TEXT UNIQUE
+                )""")
+                db.execute("PRAGMA user_version=4")
+            elif version != 4:
                 raise ValueError("Unsupported calendar state version")
 
     @contextmanager
@@ -94,6 +117,83 @@ class CalendarState:
                 ): UUID(row["request_id"])
                 for row in rows
             }
+
+    def handoff_source(self, occurrence: UUID) -> HandoffSource:
+        with self.transaction() as db:
+            row = db.execute(
+                """SELECT schedule_id, workout_id, day, version FROM occurrence
+                   WHERE request_id=? AND status='pending_garmin'""",
+                (str(occurrence),),
+            ).fetchone()
+        if row is None:
+            raise ToolError("occurrence_unavailable")
+        return HandoffSource(
+            row["schedule_id"],
+            row["workout_id"],
+            date.fromisoformat(row["day"]),
+            row["version"],
+        )
+
+    @staticmethod
+    def _handoff(db: sqlite3.Connection, occurrence: UUID) -> Handoff | None:
+        row = db.execute(
+            "SELECT request_id, payload, stryd_id FROM handoff WHERE occurrence_id=?",
+            (str(occurrence),),
+        ).fetchone()
+        if row is None:
+            return None
+        return Handoff(UUID(row["request_id"]), row["payload"], row["stryd_id"])
+
+    def handoff(self, occurrence: UUID) -> Handoff | None:
+        with self.transaction() as db:
+            return self._handoff(db, occurrence)
+
+    def prepare_handoff(
+        self, occurrence: UUID, source: HandoffSource, payload: str, request: UUID
+    ) -> Handoff:
+        # The converter has finished reading Garmin. Reserve that exact revision.
+        with self.transaction() as db:
+            db.execute(_BEGIN_IMMEDIATE)
+            saved = self._handoff(db, occurrence)
+            if saved is not None:
+                return saved
+            changed = db.execute(
+                """UPDATE occurrence SET status='promoting', version=version+1
+                   WHERE request_id=? AND status='pending_garmin' AND version=?
+                   AND workout_id=? AND schedule_id=? AND day=?
+                   AND NOT EXISTS (SELECT 1 FROM workout_edit
+                       WHERE original_workout=? AND stage!='done')""",
+                (
+                    str(occurrence),
+                    source.version,
+                    source.workout_id,
+                    source.schedule_id,
+                    source.day.isoformat(),
+                    source.workout_id,
+                ),
+            ).rowcount
+            if changed != 1:
+                raise ToolError("occurrence_unavailable")
+            db.execute(
+                "INSERT INTO handoff(occurrence_id, request_id, payload) VALUES(?,?,?)",
+                (str(occurrence), str(request), payload),
+            )
+            return Handoff(request, payload, None)
+
+    def record_handoff(self, occurrence: UUID, request: UUID, stryd_id: str) -> None:
+        # This records the coach's readback. Only mirror reconciliation may
+        # subsequently unschedule the original Garmin occurrence.
+        with self.transaction() as db:
+            try:
+                changed = db.execute(
+                    """UPDATE handoff SET stryd_id=? WHERE occurrence_id=?
+                       AND request_id=? AND (stryd_id IS NULL OR stryd_id=?)""",
+                    (stryd_id, str(occurrence), str(request), stryd_id),
+                ).rowcount
+            except sqlite3.IntegrityError:
+                raise ToolError("handoff_conflict") from None
+            if changed != 1:
+                raise ToolError("handoff_conflict")
 
     def begin_create(
         self, request: UUID, intent: str, day: date
@@ -247,7 +347,7 @@ class CalendarState:
         copy: bool,
     ) -> None:
         with self.transaction() as db:
-            db.execute("BEGIN IMMEDIATE")
+            db.execute(_BEGIN_IMMEDIATE)
             if copy:
                 offer = db.execute(
                     """SELECT 1 FROM workout_edit_offer o JOIN occurrence c
@@ -324,3 +424,10 @@ class CalendarState:
                 ).rowcount
                 if changed != 1:
                     raise ToolError("occurrence_unavailable")
+                if row["original_workout"] == row["workout_id"]:
+                    # A saved-template edit also invalidates sibling snapshots.
+                    db.execute(
+                        """UPDATE occurrence SET version=version+1 WHERE workout_id=?
+                           AND schedule_id!=? AND status='pending_garmin'""",
+                        (row["workout_id"], row["schedule_id"]),
+                    )

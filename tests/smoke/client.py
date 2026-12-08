@@ -210,6 +210,43 @@ async def calendar_cycle(url: str, token_path: Path) -> None:
         last = await schedule_friday()
         await client.call_tool("garmin_delete_scheduled_workout", {"schedule_id": last})
         assert await entries() == {}
+        await handoff_cycle(client)
+
+
+async def handoff_cycle(client: Client[StreamableHttpTransport]) -> None:
+    occurrence = str(uuid4())
+    day = (datetime.now(UTC) + timedelta(days=1)).date().isoformat()
+    result = await client.call_tool(
+        "garmin_schedule_workout",
+        {"date_ymd": day, "workout_id": 4, "request_id": occurrence},
+    )
+    assert result.structured_content is not None
+    sid = result.structured_content["schedule_id"]
+    args = {"occurrence_id": occurrence}
+    prepared = await client.call_tool("prepare_stryd_handoff", args)
+    data = prepared.structured_content
+    assert data is not None
+    retry = await client.call_tool("prepare_stryd_handoff", args)
+    assert retry.structured_content == data
+    report = args | {
+        "request_id": data["request_id"],
+        "stryd_id": "fixture-destination",
+    }
+    denied = await client.call_tool(
+        "record_stryd_handoff", report | {"from_plan": True}, raise_on_error=False
+    )
+    assert denied.is_error
+    await client.call_tool("record_stryd_handoff", report | {"from_plan": False})
+    checked = await client.call_tool("prepare_stryd_handoff", args)
+    assert checked.structured_content is not None
+    assert checked.structured_content["reported_stryd_id"] == "fixture-destination"
+    calendar = await client.call_tool(
+        "garmin_get_calendar", {"start_date": day, "end_date": day}
+    )
+    assert calendar.structured_content is not None
+    assert [row["schedule_id"] for row in calendar.structured_content["result"]] == [
+        sid
+    ]
 
 
 if __name__ == "__main__":
