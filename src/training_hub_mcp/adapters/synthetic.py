@@ -1,10 +1,13 @@
 """Deterministic offline data for deployment and client acceptance tests."""
 
+from copy import deepcopy
 from itertools import count
 
 from garminconnect.exceptions import GarminConnectNotFoundError
 from garminconnect.workout import RunningWorkout
+from pydantic import JsonValue, TypeAdapter
 
+from training_hub_mcp.adapters.calendar import RunSpec
 from training_hub_mcp.adapters.garmin import GarminReads
 
 DAY = "2000-01-02"
@@ -12,7 +15,10 @@ DAY = "2000-01-02"
 
 class SyntheticGarmin(GarminReads):
     def __init__(self) -> None:
-        self._workouts = {4: "Example workout"}
+        example = RunSpec(name="Example workout", duration_seconds=300).workout()
+        self._workouts: dict[int, dict[str, JsonValue]] = {
+            4: example.to_dict() | {"workoutId": 4}
+        }
         self._scheduled = {12: (4, DAY)}
         self._workout_ids = count(5)
         self._schedule_ids = count(13)
@@ -33,15 +39,32 @@ class SyntheticGarmin(GarminReads):
             "workoutScheduleId": schedule_id,
             "workout": {
                 "workoutId": workout_id,
-                "workoutName": self._workouts[workout_id],
+                "workoutName": self._workouts[workout_id]["workoutName"],
                 "sportType": {"sportTypeKey": "running"},
             },
         }
 
     def upload_running_workout(self, workout: RunningWorkout) -> object:
         workout_id = next(self._workout_ids)
-        self._workouts[workout_id] = workout.workoutName
+        self._workouts[workout_id] = workout.to_dict() | {"workoutId": workout_id}
         return {"workoutId": workout_id}
+
+    def get_workout_by_id(self, workout_id: int) -> dict[str, JsonValue]:
+        if workout_id not in self._workouts:
+            raise GarminConnectNotFoundError()
+        return deepcopy(self._workouts[workout_id])
+
+    def copy_workout(self, workout_id: int, name: str) -> object:
+        source = self.get_workout_by_id(workout_id)
+        copied = next(self._workout_ids)
+        self._workouts[copied] = source | {"workoutId": copied, "workoutName": name}
+        return {"workoutId": copied}
+
+    def update_workout(self, workout_id: int, payload: str) -> object:
+        self.get_workout_by_id(workout_id)
+        document = TypeAdapter(dict[str, JsonValue]).validate_json(payload)
+        self._workouts[workout_id] = document | {"workoutId": workout_id}
+        return self.get_workout_by_id(workout_id)
 
     def schedule_workout(self, workout_id: int, day: str) -> object:
         if workout_id not in self._workouts:

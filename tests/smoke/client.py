@@ -172,6 +172,25 @@ async def calendar_cycle(url: str, token_path: Path) -> None:
         second = await schedule_friday()
         assert first != second
         assert await entries() == {first: monday, second: friday}
+        edit = {
+            "schedule_id": first,
+            "date_ymd": monday,
+            "request_id": str(uuid4()),
+            "workout_spec": {"name": "Fixture extended", "duration_seconds": 420},
+        }
+        preview = await client.call_tool("garmin_edit_scheduled_workout", edit)
+        assert preview.structured_content is not None
+        assert preview.structured_content["other_tracked_dates"] == [friday]
+        assert await entries() == {first: monday, second: friday}
+        applied = await client.call_tool(
+            "garmin_edit_scheduled_workout", edit | {"apply_to": "confirmed_date_copy"}
+        )
+        assert applied.structured_content is not None
+        replacement = applied.structured_content["schedule_id"]
+        assert replacement != first
+        assert applied.structured_content["workout_id"] != template
+        first = replacement
+        assert await entries() == {first: monday, second: friday}
         await client.call_tool(
             "garmin_reschedule_workout", {"schedule_id": first, "date_ymd": tuesday}
         )

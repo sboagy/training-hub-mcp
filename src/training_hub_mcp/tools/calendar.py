@@ -10,6 +10,11 @@ from pydantic import PositiveInt
 
 from training_hub_mcp.adapters.calendar import CalendarEditor, RunSpec
 from training_hub_mcp.adapters.garmin import GarminAdapter
+from training_hub_mcp.adapters.workout_edit import (
+    EditResult,
+    EditScope,
+    ScheduledRunEditor,
+)
 from training_hub_mcp.models import ScheduledWorkout
 
 WRITE_SCOPE = "training:calendar:write"
@@ -19,6 +24,7 @@ def register_calendar(
     server: FastMCP, adapter: GarminAdapter, editor: CalendarEditor
 ) -> None:
     write = require_scopes(WRITE_SCOPE)
+    edits = ScheduledRunEditor(editor)
 
     @server.tool(auth=write, annotations=ToolAnnotations(destructiveHint=False))
     async def garmin_create_and_schedule_workout(
@@ -49,3 +55,25 @@ def register_calendar(
     async def garmin_delete_scheduled_workout(schedule_id: PositiveInt) -> None:
         """Unschedule one Training Hub occurrence and preserve its workout template."""
         await adapter.call(lambda c: editor.change(c, schedule_id, None))
+
+    @server.tool(auth=write)
+    async def garmin_edit_scheduled_workout(
+        schedule_id: PositiveInt,
+        date_ymd: date,
+        workout_spec: RunSpec,
+        request_id: UUID,
+        apply_to: EditScope = "preview",
+    ) -> EditResult:
+        """Edit name/duration of a tracked, single-step timed run. Preview first.
+
+        For one date, offer a separate copy and wait for the athlete's permission
+        before confirmed_date_copy with identical arguments and request ID.
+        Use saved_template only when explicitly asked
+        to edit the library workout for all dates. Reuse the request ID on retry.
+        A successful date copy returns the replacement schedule and workout IDs.
+        """
+        return await adapter.call(
+            lambda c: edits.apply(
+                c, request_id, schedule_id, date_ymd, workout_spec, apply_to
+            )
+        )

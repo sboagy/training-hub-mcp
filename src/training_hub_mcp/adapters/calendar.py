@@ -99,12 +99,12 @@ class CalendarEditor:
         except GarminConnectNotFoundError:
             if target is not None:
                 raise
-            self.state.finish(schedule_id, target)
+            self.state.finish(schedule_id, target, reservation.version)
             return
         if entry.workout_id != reservation.workout_id:
             raise ToolError("calendar_conflict")
         if target is not None and entry.day == target:
-            self.state.finish(schedule_id, target)
+            self.state.finish(schedule_id, target, reservation.version)
             return
         if entry.day != reservation.day:
             raise ToolError("calendar_conflict")
@@ -116,11 +116,11 @@ class CalendarEditor:
             try:
                 self.entry(client, schedule_id)
             except GarminConnectNotFoundError:
-                self.state.finish(schedule_id, None)
+                self.state.finish(schedule_id, None, reservation.version)
                 return
             raise ToolError("calendar_outcome_unconfirmed")
         client.reschedule_workout(schedule_id, target.isoformat())
         moved = self.entry(client, schedule_id)
         if moved.workout_id != reservation.workout_id or moved.day != target:
             raise ToolError("calendar_conflict")
-        self.state.finish(schedule_id, target)
+        self.state.finish(schedule_id, target, reservation.version)

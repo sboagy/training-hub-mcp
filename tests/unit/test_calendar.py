@@ -1,3 +1,5 @@
+import sqlite3
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 from uuid import uuid4
@@ -108,3 +110,36 @@ def test_foreign_or_reserved_occurrence_is_protected(tmp_path: Path) -> None:
     with pytest.raises(ToolError, match="calendar_outcome_unconfirmed"):
         editor.change(provider, entry.schedule_id, TUESDAY)
     assert editor.entry(provider, entry.schedule_id).day == MONDAY
+
+
+def test_migrate_and_reject_stale_move_completion(tmp_path: Path) -> None:
+    path = tmp_path / "occurrences.sqlite"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            """CREATE TABLE occurrence (
+                request_id TEXT PRIMARY KEY, intent TEXT NOT NULL,
+                workout_id INTEGER, schedule_id INTEGER UNIQUE, day TEXT NOT NULL,
+                status TEXT NOT NULL, target_day TEXT
+            )"""
+        )
+        db.execute("PRAGMA user_version=1")
+        db.execute(
+            "INSERT INTO occurrence VALUES (?, 'intent', 1, 2, ?, 'moving', ?)",
+            (str(uuid4()), MONDAY.isoformat(), TUESDAY.isoformat()),
+        )
+    first = CalendarState(path)
+    pending = first.reserve(2, TUESDAY)
+    assert not pending.fresh
+    assert pending.day == MONDAY
+    other = CalendarState(path)
+    other.finish(2, TUESDAY, pending.version)
+    back = other.reserve(2, MONDAY)
+    other.finish(2, MONDAY, back.version)
+    new = other.reserve(2, TUESDAY)
+    assert new.fresh
+    with pytest.raises(ToolError, match="occurrence_unavailable"):
+        first.finish(2, TUESDAY, pending.version)
+    resumed = first.reserve(2, TUESDAY)
+    assert not resumed.fresh
+    assert resumed.version == new.version
+    first.finish(2, TUESDAY, resumed.version)

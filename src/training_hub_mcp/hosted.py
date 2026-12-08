@@ -170,8 +170,8 @@ class OwnerGoogleProvider(GoogleProvider):
             {k: v for k, v in params.items() if v is not None}
         )
         notice = (
-            '<div class="info-box"><p>This connection can create, schedule, move, '
-            "and remove workouts from your Garmin calendar.</p>"
+            '<div class="info-box"><p>This connection can edit saved workouts and '
+            "create, schedule, move, and remove workouts from your Garmin calendar.</p>"
             f'<p><a href="{escape(read_url, quote=True)}">'
             "Continue with read-only access</a></p></div>"
         ).encode()
