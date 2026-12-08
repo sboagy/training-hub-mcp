@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     mcp_public_url: AnyHttpUrl | None = None
     mcp_bearer_token: SecretStr | None = None
     garmin_source: Literal["live", "synthetic"] = "live"
+    garmin_key_file: Path | None = None
     cronometer_live_dir: Path | None = None
     cronometer_key_file: Path | None = None
     cronometer_export_dir: Path | None = None

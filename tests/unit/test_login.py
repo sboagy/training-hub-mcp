@@ -83,3 +83,34 @@ def test_empty_mounted_password_never_prompts(
     with pytest.raises(ValueError, match="Missing Garmin login credentials"):
         login.garmin_login(tmp_path / "session")
     prompt.assert_not_called()
+
+
+def test_encrypted_garmin_refresh_and_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from fastmcp.exceptions import ToolError
+
+    from training_hub_mcp.adapters.garmin_session import EncryptedGarmin
+
+    key_file = tmp_path / "wrapping-key"
+    key_file.write_bytes(base64.b64encode(AESGCM.generate_key(bit_length=256)))
+    directory = tmp_path / "persistent"
+    storage = EncryptedGarmin(directory, key_file, "one")
+    ctor = Mock()
+    monkeypatch.setattr("training_hub_mcp.adapters.garmin_session.Garmin", ctor)
+    old, renewed = '{"token":"fixture-old"}', '{"token":"fixture-new"}'
+    client = ctor.return_value
+    client.client.dumps.return_value = old
+    storage.restore(old)
+    client.client.dumps.return_value = renewed
+    storage.checkpoint()
+    assert [p.name for p in directory.iterdir()] == ["session.enc"]
+    assert b"fixture" not in storage.store.path.read_bytes()
+    EncryptedGarmin(directory, key_file, "one").connect()
+    client.login.assert_called_with(renewed)
+    other = EncryptedGarmin(directory, key_file, "two")
+    with pytest.raises(ToolError, match="session_storage_unavailable"):
+        other.connect()

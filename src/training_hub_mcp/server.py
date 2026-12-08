@@ -28,6 +28,7 @@ from training_hub_mcp.adapters.cronometer import CronometerAdapter
 from training_hub_mcp.adapters.cronometer_cache import CachedCronometer
 from training_hub_mcp.adapters.cronometer_live import LiveExports, login, session_store
 from training_hub_mcp.adapters.garmin import GarminAdapter, token_session
+from training_hub_mcp.adapters.garmin_session import EncryptedGarmin
 from training_hub_mcp.adapters.handoff import HandoffEditor
 from training_hub_mcp.adapters.recovery import HandoffRecovery
 from training_hub_mcp.adapters.synthetic import (
@@ -104,12 +105,24 @@ def register_cronometer(server: FastMCP, settings: Settings) -> None:
         )
 
 
-def create_server(settings: Settings) -> FastMCP:
-    adapter = GarminAdapter(
-        SyntheticGarmin
-        if settings.garmin_source == "synthetic"
-        else lambda: token_session(settings.garmin_tokenstore)
+def encrypted_garmin(directory: Path, key_file: Path) -> EncryptedGarmin:
+    owner = (
+        (Path(os.environ["MCP_SECRETS_DIR"]) / "google_owner_sub").read_text().strip()
     )
+    return EncryptedGarmin(directory, key_file, owner)
+
+
+def garmin_adapter(settings: Settings) -> GarminAdapter:
+    if settings.garmin_source == "synthetic":
+        return GarminAdapter(SyntheticGarmin)
+    if settings.garmin_key_file:
+        session = encrypted_garmin(settings.garmin_tokenstore, settings.garmin_key_file)
+        return GarminAdapter(session.connect, session.checkpoint)
+    return GarminAdapter(lambda: token_session(settings.garmin_tokenstore))
+
+
+def create_server(settings: Settings) -> FastMCP:
+    adapter = garmin_adapter(settings)
     scratch = None
     editor = None
     recovery = None
@@ -168,11 +181,38 @@ def create_http_app(settings: Settings) -> StarletteWithLifespan:
     )
 
 
+def _garmin_command(command: str, directory: Path) -> None:
+    key_file = os.getenv("GARMIN_KEY_FILE")
+    session = encrypted_garmin(directory, Path(key_file)) if key_file else None
+    if command == "garmin-import":
+        if session is None:
+            raise ValueError("Encrypted storage required")
+        session.restore(sys.stdin.read())
+        print("Garmin session verified and encrypted.")
+    elif command == "garmin-login":
+        garmin_login(directory, session)
+        print("Garmin session saved and verified.")
+    else:
+        adapter = (
+            GarminAdapter(session.connect, session.checkpoint)
+            if session
+            else GarminAdapter(lambda: token_session(directory))
+        )
+        asyncio.run(adapter.readiness(date.today()))
+        print("Garmin credential-free read passed.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["serve", "garmin-login", "garmin-check", "cronometer-login"],
+        choices=[
+            "serve",
+            "garmin-login",
+            "garmin-check",
+            "garmin-import",
+            "cronometer-login",
+        ],
         nargs="?",
         default="serve",
     )
@@ -200,22 +240,13 @@ def main() -> None:
             )
         print("Cronometer session saved.")
         return
-    if args.command == "garmin-check":
+    if args.command.startswith("garmin-"):
         try:
-            adapter = GarminAdapter(lambda: token_session(tokenstore))
-            asyncio.run(adapter.readiness(date.today()))
-        except Exception:
-            sys.exit("Garmin credential-free read failed.")
-        print("Garmin credential-free read passed.")
-        return
-    if args.command == "garmin-login":
-        try:
-            garmin_login(tokenstore)
+            _garmin_command(args.command, tokenstore)
         except Exception:
             sys.exit(
-                "Garmin login failed. Check credentials and token-store permissions."
+                "Garmin operation failed. Check provider sign-in and session storage."
             )
-        print("Garmin session saved and verified.")
         return
     try:
         settings = Settings()

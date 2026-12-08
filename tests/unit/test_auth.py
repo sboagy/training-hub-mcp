@@ -198,7 +198,11 @@ def test_public_or_live_test_profiles_rejected(overrides: dict[str, str]) -> Non
 
 
 async def link_test_client(
-    http: httpx.AsyncClient, *, client_id: str, read_only: bool = False
+    http: httpx.AsyncClient,
+    *,
+    client_id: str,
+    read_only: bool = False,
+    callback: str = "https://chat.example.invalid/callback",
 ) -> OAuthToken:
     verifier = secrets.token_urlsafe(48)
     challenge = (
@@ -206,7 +210,6 @@ async def link_test_client(
         .rstrip(b"=")
         .decode()
     )
-    callback = "https://chat.example.invalid/callback"
     response = await http.get(
         "/authorize",
         params={
@@ -436,3 +439,58 @@ async def test_hosted_calendar_grants(
             call.kwargs["scope"] == "openid" for call in exchange.await_args_list
         )
         assert all(call.kwargs["scope"] == "openid" for call in refresh.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_independent_callbacks_survive_restart(
+    hosted: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("MCP_CLIENT_REDIRECT_URIS")
+    monkeypatch.setattr(
+        "authlib.integrations.httpx_client.AsyncOAuth2Client.fetch_token",
+        AsyncMock(
+            return_value={
+                "access_token": secrets.token_urlsafe(32),
+                "scope": "openid",
+                "expires_in": 3600,
+            }
+        ),
+    )
+    origin = "https://hub.example.invalid"
+    callbacks = [
+        "https://one.example.invalid/first",
+        "https://two.example.invalid/second",
+    ]
+    ids: list[str] = []
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_http_app(hosted)), base_url=origin
+    ) as http:
+        for callback in callbacks:
+            response = await http.post("/register", json={"redirect_uris": [callback]})
+            assert response.status_code == 201
+            ids.append(str(response.json()["client_id"]))
+        for bad in (
+            "http://one.example.invalid/f",
+            "https://*.example.invalid/f",
+            "https://one.example.invalid/f#fragment",
+        ):
+            response = await http.post("/register", json={"redirect_uris": [bad]})
+            assert response.status_code == 400
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_http_app(hosted)), base_url=origin
+    ) as http:
+        for client_id, callback in zip(ids, callbacks, strict=True):
+            grant = await link_test_client(http, client_id=client_id, callback=callback)
+            assert grant.access_token
+        response = await http.get(
+            "/authorize",
+            params={
+                "client_id": ids[0],
+                "redirect_uri": callbacks[1],
+                "response_type": "code",
+                "code_challenge": secrets.token_urlsafe(32),
+                "code_challenge_method": "S256",
+            },
+        )
+        assert response.status_code == 400
+        assert "location" not in response.headers

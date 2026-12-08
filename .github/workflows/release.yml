@@ -1,0 +1,82 @@
+name: Publish application image
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Approved commit on main
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency: training-hub-release
+
+jobs:
+  native:
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    env:
+      REVISION: ${{ inputs.revision }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Check approved revision
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$REVISION" = "$GITHUB_SHA"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          persist-credentials: false
+      - name: Prepare locked Python environment
+        run: |
+          tool=$(docker create ghcr.io/astral-sh/uv:0.13.13 /uv --version)
+          docker cp "$tool:/uv" "$RUNNER_TEMP/uv"
+          docker rm "$tool"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/uv" sync --locked
+      - name: Build and test the native image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA-$ARCH"
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          docker build --platform "linux/$ARCH" \
+            --label "org.opencontainers.image.source=$source" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$image" .
+          MCP_SMOKE_IMAGE="$image" bash scripts/smoke.sh
+      - name: Publish tested variant
+        env:
+          PACKAGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin \
+            <<< "$PACKAGE_TOKEN"
+          docker push "ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA-$ARCH"
+
+  index:
+    needs: native
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - name: Publish and verify the two-platform index
+        env:
+          PACKAGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin \
+            <<< "$PACKAGE_TOKEN"
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="$repo:$GITHUB_SHA"
+          docker buildx imagetools create -t "$tag" "$tag-amd64" "$tag-arm64"
+          inspect=(docker buildx imagetools inspect)
+          digest=$("${inspect[@]}" "$tag" --format '{{.Manifest.Digest}}')
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect --raw "$repo@$digest" |
+            jq -e '[.manifests[].platform | select(.os=="linux").architecture]
+              | sort == ["amd64","arm64"]'
+          echo "MCP_RELEASE_IMAGE=$repo@$digest" | tee -a "$GITHUB_STEP_SUMMARY"

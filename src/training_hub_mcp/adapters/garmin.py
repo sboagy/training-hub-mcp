@@ -79,8 +79,13 @@ def read_calendar(
 
 
 class GarminAdapter:
-    def __init__(self, connect: Callable[[], GarminClient]) -> None:
+    def __init__(
+        self,
+        connect: Callable[[], GarminClient],
+        checkpoint: Callable[[], None] | None = None,
+    ) -> None:
         self.connect = connect
+        self.checkpoint = checkpoint
         self._client: GarminClient | None = None
         self._lock = anyio.Lock()
         self._retry_at = 0.0
@@ -90,7 +95,11 @@ class GarminAdapter:
         def execute() -> T:
             if self._client is None:
                 self._client = self.connect()
-            return operation(self._client)
+            try:
+                return operation(self._client)
+            finally:
+                if self.checkpoint is not None:
+                    self.checkpoint()
 
         async with self._lock:
             if monotonic() < self._retry_at:

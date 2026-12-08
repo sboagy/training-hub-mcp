@@ -11,21 +11,6 @@ fi
 source ./.env.hosted
 : "${MCP_PUBLIC_URL:?Set MCP_PUBLIC_URL in .env.hosted to the HTTPS tunnel origin.}"
 
-callbacks='["https://chatgpt.com/connector_platform_oauth_redirect"'
-if [[ -n ${GEMINI_REDIRECT_URI:-} ]]; then
-	gemini_prefix='https://oauth-redirect.googleusercontent.com/r/'
-	connector_id=${GEMINI_REDIRECT_URI#"$gemini_prefix"}
-	if [[ $GEMINI_REDIRECT_URI != "$gemini_prefix"* || ! $connector_id =~ ^[a-zA-Z0-9_-]+$ ]]; then
-		echo 'Set GEMINI_REDIRECT_URI to the full URL copied from the Gemini dialog.' >&2
-		exit 1
-	fi
-	for host in oauth-redirect oauth-redirect-test oauth-redirect-sandbox; do
-		for route in r a; do
-			callbacks+=",\"https://${host}.googleusercontent.com/${route}/${connector_id}\""
-		done
-	done
-fi
-export MCP_CLIENT_REDIRECT_URIS="${callbacks}]"
 export MCP_PUBLIC_URL
 export MCP_AUTH_MODE=hosted
 export GARMIN_SOURCE="${GARMIN_SOURCE:-synthetic}"

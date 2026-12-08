@@ -1,0 +1,9 @@
+{
+	log default {
+		exclude http.log.error http.log.access
+	}
+}
+
+{$MCP_DOMAIN} {
+	reverse_proxy 127.0.0.1:8000
+}

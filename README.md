@@ -1,5 +1,7 @@
 # Training Hub MCP
 
+For production setup, release updates, and recovery, see the [DigitalOcean operator runbook](deploy/README.md).
+
 Training Hub provides Garmin readings to a coach in regular Gemini chat or ChatGPT through a Streamable HTTP MCP connection. The read-only tools expose scheduled workouts, daily readiness, activity search, activity details with strength sets, and scale measurements. The coach's Stryd MCP connection is separate. The [architecture plan](docs/development/plans/001-initial-architecture-and-deployment.md) covers subsequent phases.
 
 ## Local Docker acceptance
@@ -32,7 +34,7 @@ The athlete links Training Hub from the chat client's connected-app settings. Th
 1. Set up a stable HTTPS origin for the test tunnel. Forward the entire origin, including OAuth metadata and callbacks, to `127.0.0.1:8000`. Preserve the external Host header and disable request/header logging at the proxy.
 2. Register a **Web application** in Google Auth Platform. Add the exact `https://<public-host>/auth/callback` to its authorized redirects. If the consent configuration is in testing, add the owner's Google account as a test user.
 3. Populate the vault items referenced in `.env.template`. The owner subject is the stable `sub` from the owner's Google identity. Use an identity token obtained in a trusted Google sign-in for that account to read this claim locally. Keep tokens and claims out of chat, tickets and online decoders. Store a random signing secret of at least 32 characters and a separate Fernet key (32 random bytes encoded as URL-safe base64) in the vault.
-4. For a first run on macOS, create `.env.hosted` in the repository root next to `.env.template`. Start with just your tunnel’s HTTPS origin. If you already saved a Gemini redirect URI for this connector, keep it in the file.
+4. For a first run on macOS, create `.env.hosted` in the repository root next to `.env.template`. Start with just your tunnel’s HTTPS origin.
 
    ```sh
    MCP_PUBLIC_URL='https://your-tunnel.example'
@@ -44,16 +46,9 @@ The athlete links Training Hub from the chat client's connected-app settings. Th
    ./scripts/serve-hosted.sh
    ```
 
-   The server is now reachable at `https://<public-host>/mcp`. The script always includes ChatGPT’s callback. In ChatGPT, choose **Dynamic Client Registration** and keep the discovered `openid` scope.
+   The server is now reachable at `https://<public-host>/mcp`. In ChatGPT, choose **Dynamic Client Registration** and keep the discovered `openid` scope.
 
-6. **First time linking Gemini:** In Gemini’s Connected Apps settings, start adding a custom app and enter `https://<public-host>/mcp`. Expand **Additional settings** and choose **Copy redirect URI**. You can copy it while setup is still open. If Gemini already shows a redirect rejection, the same button is available there.
-7. Add a line to `.env.hosted` with the complete URL you just copied:
-
-   ```sh
-   GEMINI_REDIRECT_URI='https://oauth-redirect.googleusercontent.com/r/your-connector-id'
-   ```
-
-   In the server terminal, press **Ctrl+C** and run `./scripts/serve-hosted.sh` again with the tunnel still running. The script now adds all six Gemini callbacks to `MCP_CLIENT_REDIRECT_URIS`. Return to the open Gemini dialog, leave **Client ID** and **Client secret** empty, and choose **Next** to finish linking. On subsequent starts, the script reads the saved URL, loads credentials from 1Password using `.env.template`, and reuses the OAuth state at `~/Library/Application Support/training-hub-mcp/phase2/oauth`.
+6. In Gemini’s Connected Apps settings, add a custom app with the same MCP URL. Leave **Client ID** and **Client secret** empty and choose **Next**. Each client registers its own HTTPS callbacks during setup. Subsequent starts reuse the encrypted client registrations at `~/Library/Application Support/training-hub-mcp/phase2/oauth`.
 
 For acceptance, test ChatGPT first, then the standalone Gemini web app. In each linked client, list the five Garmin tools and request readiness for **2000-01-02**. Expected synthetic values include 27,000 seconds of sleep and 125 active kcal. Restart the service with the same state and keys and repeat the call. Record pass/fail only. Close the test tunnel and remove its Google callback when retiring the endpoint.
 

@@ -1,0 +1,100 @@
+version: "3.8"
+services:
+  hub:
+    image: ${MCP_RELEASE_IMAGE:?Set the release image}
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    networks: [host]
+    environment:
+      MCP_AUTH_MODE: hosted
+      MCP_PUBLIC_URL: https://${MCP_DOMAIN:?Set the public hostname}
+      MCP_SECRETS_DIR: /run/secrets
+      MCP_ATHLETE_TIMEZONE: ${MCP_ATHLETE_TIMEZONE:?Set the athlete time zone}
+      MCP_OAUTH_STATE: /var/lib/training-hub-mcp/oauth
+      MCP_CALENDAR_STATE: /var/lib/training-hub-mcp/calendar.sqlite
+      MCP_CALENDAR_WRITES: "${MCP_CALENDAR_WRITES:-false}"
+      GARMIN_SOURCE: live
+      GARMIN_KEY_FILE: /run/secrets/provider_session_key
+      CRONOMETER_LIVE_DIR: /var/lib/training-hub-mcp/cronometer
+      CRONOMETER_KEY_FILE: /run/secrets/provider_session_key
+    volumes:
+      - /var/lib/training-hub-mcp:/var/lib/training-hub-mcp
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          size: 67108864
+    secrets:
+      - source: google_client_id
+        target: google_client_id
+        uid: "65532"
+        mode: 0400
+      - source: google_client_secret
+        target: google_client_secret
+        uid: "65532"
+        mode: 0400
+      - source: google_owner_sub
+        target: google_owner_sub
+        uid: "65532"
+        mode: 0400
+      - source: mcp_proxy_signing_key
+        target: mcp_proxy_signing_key
+        uid: "65532"
+        mode: 0400
+      - source: mcp_storage_encryption_key
+        target: mcp_storage_encryption_key
+        uid: "65532"
+        mode: 0400
+      - source: provider_session_key
+        target: provider_session_key
+        uid: "65532"
+        mode: 0400
+    healthcheck:
+      test:
+        - CMD
+        - /app/.venv/bin/python
+        - -c
+        - >-
+          import http.client, os, urllib.parse;
+          c=http.client.HTTPConnection('127.0.0.1',8000,timeout=4);
+          c.request('GET','/.well-known/oauth-authorization-server',
+          headers={'Host':urllib.parse.urlsplit(os.environ['MCP_PUBLIC_URL']).netloc});
+          raise SystemExit(c.getresponse().status!=200)
+      interval: 30s
+      start_period: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+      update_config:
+        order: stop-first
+        failure_action: rollback
+        monitor: 90s
+      restart_policy:
+        condition: any
+        delay: 5s
+networks:
+  host:
+    external: true
+    name: host
+secrets:
+  google_client_id:
+    external: true
+    name: training_hub_google_client_id_${SECRET_VERSION:?Set secret version}
+  google_client_secret:
+    external: true
+    name: training_hub_google_client_secret_${SECRET_VERSION}
+  google_owner_sub:
+    external: true
+    name: training_hub_google_owner_sub_${SECRET_VERSION}
+  mcp_proxy_signing_key:
+    external: true
+    name: training_hub_mcp_proxy_signing_key_${SECRET_VERSION}
+  mcp_storage_encryption_key:
+    external: true
+    name: training_hub_mcp_storage_encryption_key_${SECRET_VERSION}
+  provider_session_key:
+    external: true
+    name: training_hub_provider_session_key_${SECRET_VERSION}

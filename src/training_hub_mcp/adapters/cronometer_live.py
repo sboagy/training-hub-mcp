@@ -1,24 +1,20 @@
 """Cronometer web exports using an operator-established, encrypted session."""
 
 import base64
-import hashlib
 import os
 import re
 import sys
 from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import httpx2 as httpx
-from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from fastmcp.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict
 
 from training_hub_mcp.adapters.cronometer import Export
+from training_hub_mcp.sessions import EnvelopeStore, OwnerSession
 
 _BASE = "https://cronometer.com/cronometer/"
 _INTERFACE = (
@@ -41,54 +37,13 @@ class _Form(HTMLParser):
             self.csrf = attributes.get("value")
 
 
-class Session(BaseModel):
-    model_config = ConfigDict(hide_input_in_errors=True)
-    owner: str
+class Session(OwnerSession):
     cookies: dict[str, str]
 
 
-class SessionStore:
+class SessionStore(EnvelopeStore[Session]):
     def __init__(self, directory: Path, key: bytes) -> None:
-        self.path = directory / "session.enc"
-        self.key = AESGCM(key)
-
-    def load(self) -> Session:
-        try:
-            raw = self.path.read_bytes()
-            # Header binds format, provider and pseudonymous account to both layers.
-            header = raw[:36]
-            if header[:4] != b"THC1":
-                raise ValueError
-            data_key = self.key.decrypt(raw[36:48], raw[48:96], header)
-            session = Session.model_validate_json(
-                AESGCM(data_key).decrypt(raw[96:108], raw[108:], header)
-            )
-            if header != self._header(session):
-                raise ValueError
-            return session
-        except FileNotFoundError:
-            raise ToolError("reauth_required") from None
-        except (ValueError, OSError, InvalidTag):
-            raise ToolError("session_storage_unavailable") from None
-
-    @staticmethod
-    def _header(session: Session) -> bytes:
-        return b"THC1" + hashlib.sha256(session.owner.encode()).digest()
-
-    def save(self, session: Session) -> None:
-        header = self._header(session)
-        key = AESGCM.generate_key(bit_length=256)
-        wrap_nonce, nonce = os.urandom(12), os.urandom(12)
-        wrapped = self.key.encrypt(wrap_nonce, key, header)
-        payload = AESGCM(key).encrypt(nonce, session.model_dump_json().encode(), header)
-        with TemporaryDirectory(dir=self.path.parent) as staging:
-            target = Path(staging) / "session"
-            with target.open("wb") as temp:
-                target.chmod(0o600)
-                temp.write(header + wrap_nonce + wrapped + nonce + payload)
-                temp.flush()
-                os.fsync(temp.fileno())
-            target.replace(self.path)
+        super().__init__(directory, key, b"THC1", Session)
 
 
 def session_store(directory: Path, key_file: Path | None) -> SessionStore:
