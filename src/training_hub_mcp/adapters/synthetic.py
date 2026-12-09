@@ -39,6 +39,8 @@ class SyntheticGarmin(GarminReads):
         self._scheduled = {12: (4, DAY)}
         self._workout_ids = count(5)
         self._schedule_ids = count(13)
+        self._events: dict[int, dict[str, JsonValue]] = {}
+        self._event_ids = count(1)
         self._benchmark_ids = count(2)
         self.benchmarks: list[dict[str, JsonValue]] = [
             {
@@ -98,6 +100,36 @@ class SyntheticGarmin(GarminReads):
                 record.update(keep)
                 return
         raise GarminConnectNotFoundError()
+
+    def get_calendar_events(self, start: str, end: str) -> object:
+        return [
+            deepcopy(e) for e in self._events.values() if start <= str(e["date"]) <= end
+        ]
+
+    def get_primary_event(self) -> object:
+        for event in self._events.values():
+            custom = event.get("eventCustomization")
+            if isinstance(custom, dict) and custom.get("isPrimaryEvent"):
+                return deepcopy(event)
+        return None
+
+    def get_calendar_event(self, event_id: int) -> dict[str, JsonValue]:
+        if event_id not in self._events:
+            raise GarminConnectNotFoundError()
+        return deepcopy(self._events[event_id])
+
+    def create_calendar_event(self, event: dict[str, JsonValue]) -> object:
+        event_id = next(self._event_ids)
+        self._events[event_id] = deepcopy(event) | {"id": event_id}
+        return self.get_calendar_event(event_id)
+
+    def update_calendar_event(self, event_id: int, event: dict[str, JsonValue]) -> None:
+        self.get_calendar_event(event_id)
+        self._events[event_id] = deepcopy(event)
+
+    def delete_calendar_event(self, event_id: int) -> None:
+        self.get_calendar_event(event_id)
+        del self._events[event_id]
 
     def get_workout_types(self) -> object:
         keys = {

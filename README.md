@@ -263,3 +263,23 @@ calendar-only grants can still use a benchmark in a workout. To manage the
 maxes, reconnect with a client registration that requests the new scope and
 choose **Allow calendar and benchmark changes**. Read-only and calendar-only
 consent remain available.
+
+### Garmin calendar events and races
+
+Ask the coach to list your races within a date range or find your primary event.
+It can also create a race, move it to another date, update a finish-time goal,
+or delete the event. Reads use the existing read grant and changes use the
+existing calendar write grant.
+
+For example, “Add a 10K race on April 18 with an 8 AM New York start and a
+50-minute goal” uses `garmin_create_calendar_event` with the year supplied
+by the athlete or conversation. The event accepts a name, date, sport, race
+flag, local start and time zone, distance and unit, goal in seconds, primary
+status, location, URL, and notes.
+
+Use `garmin_list_calendar_events`, `garmin_get_primary_event`, and
+`garmin_get_calendar_event` for discovery. Use the event ID returned by Garmin
+for `garmin_edit_calendar_event` and `garmin_delete_calendar_event`. Send only
+changed fields on an edit. Reuse the same request UUID on a create retry. If
+Garmin's response was lost before an event ID was recorded, check the event
+list before attempting another creation.

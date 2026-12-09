@@ -260,7 +260,7 @@ class OwnerGoogleProvider(GoogleProvider):
         if WRITE_SCOPE in requested:
             notice += (
                 "<p>This connection can create, edit, and delete Garmin "
-                "workouts and calendar entries.</p>"
+                "workouts, races, and other calendar events.</p>"
             )
         if BENCHMARK_SCOPE in requested:
             notice += (

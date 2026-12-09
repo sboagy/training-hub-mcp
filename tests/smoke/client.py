@@ -87,6 +87,9 @@ async def probe(origin: str, token_path: Path) -> None:
                 "latest_only",
             },
             "garmin_list_due_runs": set(),
+            "garmin_list_calendar_events": {"start_date", "end_date"},
+            "garmin_get_calendar_event": {"event_id"},
+            "garmin_get_primary_event": set(),
             "garmin_list_workout_sports": set(),
             "garmin_list_strength_benchmarks": set(),
             "list_workout_handoffs": set(),
@@ -238,6 +241,7 @@ async def calendar_cycle(url: str, token_path: Path) -> None:
         assert await entries() == {}
         await structured_templates(client)
         await all_sports_and_benchmarks(client)
+        await calendar_event_cycle(client)
         await handoff_cycle(client)
 
 
@@ -307,6 +311,52 @@ async def structured_templates(client: Client[StreamableHttpTransport]) -> None:
         "garmin_delete_scheduled_workout",
         {"schedule_id": scheduled.structured_content["schedule_id"]},
     )
+
+
+async def calendar_event_cycle(client: Client[StreamableHttpTransport]) -> None:
+    args = {
+        "request_id": str(uuid4()),
+        "event": {
+            "name": "Fixture 10K",
+            "day": "2000-01-09",
+            "distance": {"value": 10, "unit": "kilometer"},
+            "sport": "running",
+            "race": True,
+            "primary": True,
+            "goal_time_seconds": 3000,
+        },
+    }
+    created = (
+        await client.call_tool("garmin_create_calendar_event", args)
+    ).structured_content
+    assert created and created["eventName"] == "Fixture 10K"
+    assert (
+        await client.call_tool("garmin_create_calendar_event", args)
+    ).structured_content == created
+    ref = {"event_id": created["id"]}
+    assert (
+        await client.call_tool("garmin_get_calendar_event", ref)
+    ).structured_content == created
+    assert (await client.call_tool("garmin_get_primary_event", {})).structured_content
+    edited = (
+        await client.call_tool(
+            "garmin_edit_calendar_event",
+            ref | {"changes": {"day": "2000-01-10", "note": "Fixture note"}},
+        )
+    ).structured_content
+    assert (
+        edited
+        and edited["date"] == "2000-01-10"
+        and edited["completionTarget"]["value"] == 10
+    )
+    query = {"start_date": "2000-01-10", "end_date": "2000-01-10"}
+    assert (
+        await client.call_tool("garmin_list_calendar_events", query)
+    ).structured_content == {"result": [edited]}
+    await client.call_tool("garmin_delete_calendar_event", ref)
+    assert (
+        await client.call_tool("garmin_list_calendar_events", query)
+    ).structured_content == {"result": []}
 
 
 async def all_sports_and_benchmarks(client: Client[StreamableHttpTransport]) -> None:

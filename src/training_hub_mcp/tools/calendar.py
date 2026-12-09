@@ -21,6 +21,14 @@ from training_hub_mcp.adapters.calendar import (
     DueRun,
     TemplateRef,
 )
+from training_hub_mcp.adapters.events import (
+    CalendarEvent,
+    EventChanges,
+    NewEvent,
+    create_event,
+    delete_event,
+    edit_event,
+)
 from training_hub_mcp.adapters.garmin import GarminAdapter
 from training_hub_mcp.adapters.run_edit import WorkoutEditSpec
 from training_hub_mcp.adapters.run_template import CreateWorkoutSpec
@@ -46,6 +54,32 @@ def register_calendar(
     write = require_scopes(WRITE_SCOPE)
     edits = ScheduledRunEditor(editor)
     benchmarks = require_scopes(BENCHMARK_SCOPE)
+
+    @server.tool(auth=write, annotations=ToolAnnotations(destructive_hint=False))
+    async def garmin_create_calendar_event(
+        event: NewEvent, request_id: UUID
+    ) -> CalendarEvent:
+        """Create a Garmin event or race. Supply its name and local calendar day.
+        Optional fields include sport, race flag, start, distance, finish-time goal,
+        primary status, location, URL and notes. Reuse the request ID on retry.
+        """
+        return await adapter.call(
+            lambda c: create_event(c, editor.state, request_id, event)
+        )
+
+    @server.tool(auth=write)
+    async def garmin_edit_calendar_event(
+        event_id: PositiveInt, changes: EventChanges
+    ) -> CalendarEvent:
+        """Edit the selected Garmin event. Change day to reschedule it.
+        Send only changed fields. Mark primary only when the athlete requests it.
+        """
+        return await adapter.call(lambda c: edit_event(c, event_id, changes))
+
+    @server.tool(auth=write, annotations=ToolAnnotations(destructive_hint=True))
+    async def garmin_delete_calendar_event(event_id: PositiveInt) -> None:
+        """Remove a Garmin race or calendar event by event ID."""
+        await adapter.call(lambda c: delete_event(c, event_id))
 
     @server.tool(auth=benchmarks, annotations=ToolAnnotations(destructive_hint=True))
     async def garmin_set_strength_benchmark(

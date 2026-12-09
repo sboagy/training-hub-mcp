@@ -166,6 +166,36 @@ class CalendarState:
             elif version != 6:
                 raise ValueError("Unsupported calendar state version")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS event_create (
+                request_id TEXT PRIMARY KEY, intent TEXT NOT NULL, event_id INTEGER
+            )""")
+
+    def reserve_event(self, request: UUID, intent: str) -> int | None:
+        with self.transaction() as db:
+            db.execute(_BEGIN_IMMEDIATE)
+            row = db.execute(
+                "SELECT intent, event_id FROM event_create WHERE request_id=?",
+                (str(request),),
+            ).fetchone()
+            if row is None:
+                db.execute(
+                    "INSERT INTO event_create VALUES (?, ?, NULL)",
+                    (str(request), intent),
+                )
+                return None
+            if row["intent"] != intent:
+                raise ToolError("request_id_conflict")
+            if row["event_id"] is None:
+                raise ToolError("event_create_outcome_unknown_check_calendar")
+            return int(row["event_id"])
+
+    def record_event(self, request: UUID, event_id: int) -> None:
+        with self.transaction() as db:
+            db.execute(
+                "UPDATE event_create SET event_id=? WHERE request_id=?",
+                (event_id, str(request)),
+            )
+
     @contextmanager
     def transaction(self) -> Generator[sqlite3.Connection]:
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:

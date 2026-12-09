@@ -9,6 +9,12 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from training_hub_mcp.adapters.benchmarks import StrengthBenchmark, read_benchmarks
+from training_hub_mcp.adapters.events import (
+    CalendarEvent,
+    get_event,
+    list_events,
+    primary_event,
+)
 from training_hub_mcp.adapters.garmin import GarminAdapter
 from training_hub_mcp.adapters.run_template import SportCatalog
 from training_hub_mcp.models import (
@@ -31,6 +37,28 @@ def check_dates(start: date, end: date) -> None:
 
 
 def register(server: FastMCP, adapter: GarminAdapter) -> None:
+    @server.tool(annotations=READ_ONLY)
+    async def garmin_list_calendar_events(
+        start_date: date, end_date: date
+    ) -> list[CalendarEvent]:
+        """List Garmin calendar events, including races, over an inclusive date range.
+        Use garmin_get_calendar for scheduled workouts.
+        """
+        check_dates(start_date, end_date)
+        return await adapter.call(lambda c: list_events(c, start_date, end_date))
+
+    @server.tool(annotations=READ_ONLY)
+    async def garmin_get_calendar_event(
+        event_id: Annotated[int, Field(gt=0)],
+    ) -> CalendarEvent:
+        """Read an event by ID, including its distance, goal and priority."""
+        return await adapter.call(lambda c: get_event(c, event_id))
+
+    @server.tool(annotations=READ_ONLY)
+    async def garmin_get_primary_event() -> CalendarEvent | None:
+        """Read the athlete's primary Garmin event, or null when none is selected."""
+        return await adapter.call(primary_event)
+
     @server.tool(annotations=READ_ONLY)
     async def garmin_list_strength_benchmarks() -> list[StrengthBenchmark]:
         """Read all Garmin Benchmark Exercises, including entries with no saved max.
