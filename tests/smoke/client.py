@@ -97,7 +97,7 @@ async def probe(origin: str, token_path: Path) -> None:
             "garmin_get_body_composition": {"start_date", "end_date"},
         }
         assert {
-            name: set(t.inputSchema["properties"]) for name, t in tools.items()
+            name: set(t.input_schema["properties"]) for name, t in tools.items()
         } == expected
         result = await client.call_tool(
             "garmin_get_daily_readiness", {"date_ymd": "2000-01-02"}

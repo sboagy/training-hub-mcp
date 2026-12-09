@@ -84,7 +84,7 @@ async def test_authorization_response_issuer(
     hosted: Settings, monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
     monkeypatch.setattr(
-        "authlib.integrations.httpx_client.AsyncOAuth2Client.fetch_token",
+        "fastmcp.server.auth.oauth_proxy.upstream.AsyncOAuth2Client.fetch_token",
         AsyncMock(return_value={"access_token": secrets.token_urlsafe(32)}),
     )
     origin = "https://hub.example.invalid"
@@ -286,7 +286,20 @@ async def list_hosted_tools(http: httpx.AsyncClient, token: str) -> set[str]:
         json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
     )
     response.raise_for_status()
-    return {tool["name"] for tool in response.json()["result"]["tools"]}
+    tools = {tool["name"]: tool for tool in response.json()["result"]["tools"]}
+    assert tools["garmin_get_calendar"]["annotations"] == {
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+    }
+    if "garmin_create_and_schedule_workout" in tools:
+        assert (
+            tools["garmin_create_and_schedule_workout"]["annotations"][
+                "destructiveHint"
+            ]
+            is False
+        )
+    return set(tools)
 
 
 @pytest.mark.asyncio
@@ -305,10 +318,12 @@ async def test_hosted_calendar_grants(
     exchange = AsyncMock(return_value=google_tokens)
     refresh = AsyncMock(return_value=google_tokens)
     monkeypatch.setattr(
-        "authlib.integrations.httpx_client.AsyncOAuth2Client.fetch_token", exchange
+        "fastmcp.server.auth.oauth_proxy.upstream.AsyncOAuth2Client.fetch_token",
+        exchange,
     )
     monkeypatch.setattr(
-        "authlib.integrations.httpx_client.AsyncOAuth2Client.refresh_token", refresh
+        "fastmcp.server.auth.oauth_proxy.upstream.AsyncOAuth2Client.refresh_token",
+        refresh,
     )
     upstream = AccessToken(
         token=secrets.token_urlsafe(32),
@@ -447,7 +462,7 @@ async def test_independent_callbacks_survive_restart(
 ) -> None:
     monkeypatch.delenv("MCP_CLIENT_REDIRECT_URIS")
     monkeypatch.setattr(
-        "authlib.integrations.httpx_client.AsyncOAuth2Client.fetch_token",
+        "fastmcp.server.auth.oauth_proxy.upstream.AsyncOAuth2Client.fetch_token",
         AsyncMock(
             return_value={
                 "access_token": secrets.token_urlsafe(32),

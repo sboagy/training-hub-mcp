@@ -78,10 +78,6 @@ _client_callbacks: ContextVar[tuple[str, ...]] = ContextVar(
 )
 
 
-class IssuerMetadata(OAuthMetadata):
-    authorization_response_iss_parameter_supported: bool = True
-
-
 def identify_authorization_server(app: ASGIApp, issuer: str) -> ASGIApp:
     """Attach RFC 9207 iss to the proxy's redirects back to registered clients."""
 
@@ -325,7 +321,12 @@ class OwnerGoogleProvider(GoogleProvider):
                     self.revocation_options or RevocationOptions(),
                 )
                 handler = MetadataHandler(
-                    IssuerMetadata.model_validate(metadata, from_attributes=True)
+                    OAuthMetadata.model_validate(
+                        {
+                            **metadata.model_dump(),
+                            "authorization_response_iss_parameter_supported": True,
+                        }
+                    )
                 )
                 methods = ["GET", "OPTIONS"]
                 routes[index] = Route(

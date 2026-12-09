@@ -27,7 +27,7 @@ def register_handoff(
     recovery: HandoffRecovery,
 ) -> None:
     write = require_scopes(WRITE_SCOPE)
-    annotation = ToolAnnotations(destructiveHint=False, idempotentHint=True)
+    annotation = ToolAnnotations(destructive_hint=False, idempotent_hint=True)
 
     @server.tool(auth=write, annotations=annotation)
     async def prepare_stryd_handoff(occurrence_id: UUID) -> PreparedHandoff:
