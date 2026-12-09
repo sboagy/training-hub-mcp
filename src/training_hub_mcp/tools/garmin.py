@@ -8,7 +8,9 @@ from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from training_hub_mcp.adapters.benchmarks import StrengthBenchmark, read_benchmarks
 from training_hub_mcp.adapters.garmin import GarminAdapter
+from training_hub_mcp.adapters.run_template import SportCatalog
 from training_hub_mcp.models import (
     Activity,
     ActivityDetails,
@@ -29,6 +31,24 @@ def check_dates(start: date, end: date) -> None:
 
 
 def register(server: FastMCP, adapter: GarminAdapter) -> None:
+    @server.tool(annotations=READ_ONLY)
+    async def garmin_list_strength_benchmarks() -> list[StrengthBenchmark]:
+        """Read all Garmin Benchmark Exercises, including entries with no saved max.
+        Use benchmarkKey in a workout step's benchmark_load. Preserve the reported
+        weight unit. Never infer a max from an unset entry.
+        """
+        return await adapter.call(read_benchmarks)
+
+    @server.tool(annotations=READ_ONLY)
+    async def garmin_list_workout_sports() -> dict[str, str]:
+        """List Garmin's native structured workout sport keys for template creation.
+        Walking and hiking map to Custom (other), trail_running to Run, when absent.
+        The requested profile is recorded in coaching notes in those cases.
+        """
+        return await adapter.call(
+            lambda c: SportCatalog.model_validate(c.get_workout_types()).menu()
+        )
+
     @server.tool(annotations=READ_ONLY)
     async def garmin_get_workout_template(
         workout_id: Annotated[int, Field(gt=0)],

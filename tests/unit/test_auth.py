@@ -18,7 +18,7 @@ from starlette.types import Receive, Scope, Send
 from training_hub_mcp.config import Settings
 from training_hub_mcp.hosted import hosted_auth
 from training_hub_mcp.server import create_http_app, create_server
-from training_hub_mcp.tools.calendar import WRITE_SCOPE
+from training_hub_mcp.tools.calendar import BENCHMARK_SCOPE, WRITE_SCOPE
 
 
 @pytest.fixture
@@ -202,6 +202,7 @@ async def link_test_client(
     *,
     client_id: str,
     read_only: bool = False,
+    calendar_only: bool = False,
     callback: str = "https://chat.example.invalid/callback",
 ) -> OAuthToken:
     verifier = secrets.token_urlsafe(48)
@@ -223,16 +224,15 @@ async def link_test_client(
     )
     consent = httpx.URL(response.headers["location"])
     page = await http.get(consent)
-    if read_only:
-        assert "Allow calendar changes" in page.text
-        link = re.search(
-            r'<a href="([^"]+)">Continue with read-only access</a>', page.text
-        )
+    if read_only or calendar_only:
+        assert "Allow calendar and benchmark changes" in page.text
+        choice = "calendar changes only" if calendar_only else "read-only access"
+        link = re.search(rf'<a href="([^"]+)">Continue with {choice}</a>', page.text)
         assert link is not None
         response = await http.get(unescape(link[1]))
         consent = httpx.URL(response.headers["location"])
         page = await http.get(consent)
-        assert "Allow calendar changes" not in page.text
+        assert ("Allow calendar changes" in page.text) == calendar_only
     csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text)
     assert csrf is not None
     response = await http.post(
@@ -364,11 +364,24 @@ async def test_hosted_calendar_grants(
         assert relinked.scope == "openid"
         client_id = await registered_client(http)
         writer = await link_test_client(http, client_id=client_id)
-        assert writer.scope == f"openid {WRITE_SCOPE}"
+        full_scope = f"openid {WRITE_SCOPE} {BENCHMARK_SCOPE}"
+        assert writer.scope == full_scope
+        calendar = await link_test_client(http, client_id=client_id, calendar_only=True)
+        assert calendar.scope == f"openid {WRITE_SCOPE}"
+        calendar_tools = await list_hosted_tools(http, calendar.access_token)
+        assert (
+            write_tool in calendar_tools
+            and "garmin_set_strength_benchmark" not in calendar_tools
+        )
+
         reader = await link_test_client(http, client_id=client_id, read_only=True)
         assert reader.scope == "openid"
         assert await list_hosted_tools(http, reader.access_token) == read_tools
         writer_tools = await list_hosted_tools(http, writer.access_token)
+        assert {
+            "garmin_set_strength_benchmark",
+            "garmin_clear_strength_benchmark",
+        } <= writer_tools
         assert write_tool in writer_tools
         assert "reconcile_workout_handoff" not in writer_tools
         assert "resolve_workout_handoff" not in writer_tools
@@ -420,7 +433,8 @@ async def test_hosted_calendar_grants(
         assert denied.json()["error"] == "invalid_scope"
         for grant_id, initial, expected in (
             (old_client, old, "openid"),
-            (client_id, writer, f"openid {WRITE_SCOPE}"),
+            (client_id, calendar, f"openid {WRITE_SCOPE}"),
+            (client_id, writer, full_scope),
         ):
             assert initial.refresh_token
             response = await http.post(
@@ -435,6 +449,9 @@ async def test_hosted_calendar_grants(
             renewed = OAuthToken.model_validate(response.json())
             assert renewed.scope == expected
             available = await list_hosted_tools(http, renewed.access_token)
+            assert ("garmin_set_strength_benchmark" in available) == (
+                expected == full_scope
+            )
             assert (write_tool in available) == (expected != "openid")
         assert renewed.refresh_token
         narrower = await http.post(

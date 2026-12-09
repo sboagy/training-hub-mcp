@@ -81,7 +81,7 @@ On the Mac, set `MCP_CALENDAR_WRITES=true` in the existing private `.env.hosted`
 
 1. Add a fresh Training Hub connector registration for the same MCP URL. In a client with a scope field, request `openid training:calendar:write`. A new registration that omits scopes receives both by default when the switch is on. A client that explicitly requests only `openid` gets read access.
 2. On the Training Hub consent page, select **Allow calendar changes**, **Continue with read-only access**, or **Deny**. Complete Google sign-in. Choosing read-only starts a fresh read-only consent request for the same connector.
-3. Ask the connector to list its available Garmin tools. A write grant adds `garmin_edit_workout_template`, `garmin_create_workout_template`, `garmin_create_and_schedule_workout`, `garmin_schedule_workout`, `garmin_reschedule_workout`, `garmin_delete_scheduled_workout` and `garmin_edit_scheduled_workout`. Listing tools leaves the calendar untouched.
+3. Ask the connector to list its available Garmin tools. A write grant adds `garmin_edit_workout_template`, `garmin_create_workout_template`, `garmin_create_and_schedule_workout`, `garmin_schedule_workout`, `garmin_reschedule_workout`, `garmin_delete_scheduled_workout` `garmin_edit_scheduled_workout`, and `garmin_delete_workout_template`. Listing tools leaves the calendar untouched.
 
 For an edit such as “make Tuesday’s run 40 minutes,” the coach previews the change and offers a separate copy for Tuesday. The preview lists other dates recorded in Training Hub for the same saved workout. Garmin can also have dates scheduled outside Training Hub. After the athlete agrees, the coach submits the same schedule ID, original date, workout name, duration, and request ID with `apply_to=confirmed_date_copy`. Training Hub verifies the edited copy on the calendar before removing the original occurrence. Use the returned schedule ID for further changes to that date. For an explicit request to change the saved workout on every date, `apply_to=saved_template` edits it in place.
 
@@ -148,13 +148,34 @@ The laptop live read passed. The next experiment checks Garmin login from a nati
 
 See [AGENTS.md](AGENTS.md) for the full local validation commands.
 
-### Structured Garmin running workouts
+### Structured Garmin workouts
 
 Use `garmin_create_workout_template` to save a workout in the Garmin library.
 Use `garmin_create_and_schedule_workout` with the same specification and a
 `date_ymd` to save and schedule a new template. Both take a `request_id` UUID
 that stays the same on retries. Use `garmin_schedule_workout` with an existing
 `workout_id` to schedule another occurrence of the exact same template.
+
+Set `sport` to a Garmin **Create a Workout** menu label. The default is Run.
+The eleven menu choices are Run, Bike, Strength, Pool Swim, Multisport, Cardio,
+HIIT, Yoga, Pilates, Mobility, and Custom. `garmin_list_workout_sports` lists
+the native workout types currently advertised by Garmin. A walk or hike uses
+Custom if its native type is absent. A trail run uses Run in that case. The
+workout notes retain the requested activity name. Watch support varies by device.
+
+A Multisport workout has ordered legs. For example, this schedules a bike-to-run
+brick when passed to the create-and-schedule tool with a date and request ID.
+
+```json
+{"name":"Brick","sport":"Multisport","transitions":true,"segments":[
+  {"sport":"Bike","steps":[{"seconds":1800,"target":{"unit":"rpm","low":80,"high":90}}]},
+  {"sport":"Run","steps":[{"seconds":600}]}
+]}
+```
+
+A Pool Swim can specify `"pool":{"length":25,"unit":"yard"}` and include steps
+such as `{"meters":200,"stroke":"free"}`. Meters and yards are supported pool
+units. Distances specified by `meters` are always in meters.
 
 For example, this `workout_spec` creates a warmup followed by three intervals:
 
@@ -172,7 +193,7 @@ For example, this `workout_spec` creates a warmup followed by three intervals:
 }
 ```
 
-Each step ends on time, distance in meters, calories, or a lap-button press.
+Each step ends on time, distance in meters, calories, reps, or a lap-button press.
 Time-only sessions have a calculated duration. Supply `duration_seconds` as an
 estimate for other sessions. Power, heart rate, cadence, speed and pace targets
 can be primary or secondary. A `percent_cp` target requires the athlete's
@@ -184,7 +205,7 @@ Read a page of saved templates with `garmin_list_workout_templates`. Use
 `garmin_get_workout_template(workout_id)` for the full Garmin document,
 including provider-specific fields, for any sport. Calendar reads also supply
 the workout ID. For one tracked calendar date, use `garmin_edit_scheduled_workout` to preview
-the change and confirm a separate copy. To change a saved running template for
+the change and confirm a separate copy. To change a saved workout template for
 all dates (including a template with no scheduled dates), use
 `garmin_edit_workout_template` with its library ID.
 
@@ -199,6 +220,46 @@ Use Garmin's returned `stepOrder`, including inside repeats. Omitted fields
 retain their values. Set a description or target to `null` to clear it. A
 repeat edit accepts `repetitions` and `skip_last_rest`. To add, remove, or
 reorder intervals, supply the complete new sequence in `steps` using the same
-format as creation. For a multi-segment run, select the `segment_order`.
+format as creation. For one leg, select its `segment_order`. To add, remove, or reorder Multisport legs, replace the `segments` list.
 Changes to the timing of mixed or open steps require a workout-wide
 `duration_seconds` estimate. Use the same request UUID for retries.
+
+Use `garmin_delete_scheduled_workout` to remove one occurrence and keep the
+template. Use `garmin_delete_workout_template` only for explicit library
+deletion. Unschedule any active Training Hub dates first. Untracked Garmin
+uses may also be affected by deleting their shared template.
+
+### Garmin strength benchmarks
+
+`garmin_list_strength_benchmarks` reads Garmin's full benchmark list for the
+athlete, including exercises with no saved max. The list comes from Garmin on
+each call. A missing max means **Not Set**. Each record includes its Garmin key
+and any reported max, reps, unit and linked exercises. Use the exact
+`benchmarkKey` from that list when specifying a workout load.
+
+```json
+{"name":"Squat session","sport":"Strength","duration_seconds":900,"steps":[
+  {"repetitions":3,"steps":[
+    {"exercise":"Barbell Back Squat","reps":5,
+     "benchmark_load":{"benchmark_key":"BARBELL_BACK_SQUAT","percentage":75}},
+    {"kind":"rest","seconds":90}
+  ]}
+]}
+```
+
+This writes a native benchmark reference and percentage. Garmin needs a saved
+max to calculate a load. For a fixed load use `weight_kg`. A step edit can
+switch between the two or clear its load, without changing the athlete's max.
+
+`garmin_set_strength_benchmark` creates or updates a saved value in kilograms
+or pounds. Supply the recorded weight and reps. Use one rep to enter a known
+max directly. For multiple reps, the tool calculates the same one-decimal
+Brzycki estimate as Garmin Connect. Existing exercise links are preserved.
+`garmin_clear_strength_benchmark` restores **Not Set** while keeping the exercise
+in Garmin's list. Both tools verify the result by reading it back.
+
+These two account-wide changes require `training:benchmarks:write`. Existing
+calendar-only grants can still use a benchmark in a workout. To manage the
+maxes, reconnect with a client registration that requests the new scope and
+choose **Allow calendar and benchmark changes**. Read-only and calendar-only
+consent remain available.

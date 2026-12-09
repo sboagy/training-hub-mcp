@@ -1,4 +1,4 @@
-"""Calendar operations for individually tracked running workouts."""
+"""Calendar operations for individually tracked workouts."""
 
 from collections import Counter
 from datetime import date, timedelta
@@ -7,11 +7,12 @@ from uuid import UUID
 
 from fastmcp.exceptions import ToolError
 from garminconnect.exceptions import GarminConnectNotFoundError
-from garminconnect.workout import RunningWorkout
+from garminconnect.workout import BaseWorkout
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
+from training_hub_mcp.adapters.benchmarks import check_benchmarks
 from training_hub_mcp.adapters.garmin import GarminReads, GarminWrites, read_calendar
-from training_hub_mcp.adapters.run_template import CreateRunSpec, Name
+from training_hub_mcp.adapters.run_template import CreateWorkoutSpec, Name, SportCatalog
 from training_hub_mcp.models import ScheduledWorkout
 from training_hub_mcp.state import CalendarState
 
@@ -21,8 +22,8 @@ class RunSpec(BaseModel):
     name: Name
     duration_seconds: int = Field(ge=1, le=86400)
 
-    def workout(self) -> RunningWorkout:
-        return CreateRunSpec(
+    def workout(self) -> BaseWorkout:
+        return CreateWorkoutSpec(
             name=self.name, duration_seconds=self.duration_seconds
         ).workout()
 
@@ -77,15 +78,37 @@ class CalendarEditor:
             raise ToolError("calendar_conflict")
         return result
 
+    @staticmethod
+    def build_template(client: GarminWrites, spec: RunSpec | CreateWorkoutSpec) -> str:
+        if isinstance(spec, CreateWorkoutSpec):
+            check_benchmarks(client, spec.benchmark_keys())
+        if isinstance(spec, CreateWorkoutSpec) and (spec.sport or spec.segments):
+            catalog = SportCatalog.model_validate(client.get_workout_types())
+            workout = spec.workout(catalog)
+        else:
+            workout = spec.workout()
+        return workout.model_dump_json(exclude_none=True)
+
+    def delete_template(self, client: GarminWrites, workout_id: int) -> None:
+        with self.state.template_deletion(workout_id):
+            try:
+                client.delete_workout(workout_id)
+            except GarminConnectNotFoundError:
+                return
+            try:
+                client.get_workout_by_id(workout_id)
+            except GarminConnectNotFoundError:
+                return
+            raise ToolError("calendar_outcome_unconfirmed")
+
     def create_template(
-        self, client: GarminWrites, request: UUID, spec: CreateRunSpec
+        self, client: GarminWrites, request: UUID, spec: CreateWorkoutSpec
     ) -> TemplateRef:
         intent = sha256(spec.model_dump_json(exclude_none=True).encode()).hexdigest()
+        document = self.build_template(client, spec)
         existing = self.state.begin_template(request, intent)
         if existing is None:
-            existing = Uploaded.model_validate(
-                client.upload_running_workout(spec.workout())
-            ).id
+            existing = Uploaded.model_validate(client.upload_workout(document)).id
             self.state.finish_template(request, existing)
         return TemplateRef(workout_id=existing)
 
@@ -94,7 +117,7 @@ class CalendarEditor:
         client: GarminWrites,
         request: UUID,
         day: date,
-        template: RunSpec | CreateRunSpec | int,
+        template: RunSpec | CreateWorkoutSpec | int,
     ) -> ScheduledWorkout:
         payload = (
             template.model_dump_json(exclude_none=True)
@@ -102,6 +125,11 @@ class CalendarEditor:
             else str(template)
         )
         intent = sha256(f"{day}/{payload}".encode()).hexdigest()
+        document = (
+            template
+            if isinstance(template, int)
+            else self.build_template(client, template)
+        )
         previous = self.state.begin_create(request, intent, day)
         if previous is not None:
             entry = self.entry(client, previous.schedule_id)
@@ -113,11 +141,9 @@ class CalendarEditor:
                 self.state.verified(request)
             return entry
         workout_id = (
-            Uploaded.model_validate(
-                client.upload_running_workout(template.workout())
-            ).id
-            if not isinstance(template, int)
-            else template
+            document
+            if isinstance(document, int)
+            else Uploaded.model_validate(client.upload_workout(document)).id
         )
         self.state.uploaded(request, workout_id)
         result = client.schedule_workout(workout_id, day.isoformat())

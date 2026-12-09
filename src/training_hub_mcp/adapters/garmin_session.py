@@ -4,9 +4,9 @@ import base64
 from pathlib import Path
 
 from fastmcp.exceptions import ToolError
-from garminconnect import Garmin
 from pydantic import Field, JsonValue, SecretStr, TypeAdapter
 
+from training_hub_mcp.adapters.garmin_sdk import WorkoutGarmin as Garmin
 from training_hub_mcp.sessions import EnvelopeStore, OwnerSession
 
 

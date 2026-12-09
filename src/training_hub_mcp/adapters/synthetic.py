@@ -7,7 +7,6 @@ from itertools import count
 
 from fastmcp.exceptions import ToolError
 from garminconnect.exceptions import GarminConnectNotFoundError
-from garminconnect.workout import RunningWorkout
 from pydantic import BaseModel, JsonValue, StrictBool, TypeAdapter
 
 from training_hub_mcp.adapters.calendar import CalendarEditor, RunSpec
@@ -40,6 +39,19 @@ class SyntheticGarmin(GarminReads):
         self._scheduled = {12: (4, DAY)}
         self._workout_ids = count(5)
         self._schedule_ids = count(13)
+        self._benchmark_ids = count(2)
+        self.benchmarks: list[dict[str, JsonValue]] = [
+            {
+                "id": 1,
+                "benchmarkKey": "BARBELL_BACK_SQUAT",
+                "benchmarkCategoryKey": "SQUAT",
+                "reps": 1,
+                "maxWeight": 100.0,
+                "oneRepMax": 100.0,
+                "weightUnit": {"unitKey": "kilogram"},
+            },
+            {"benchmarkKey": "BARBELL_ROW", "benchmarkCategoryKey": "ROW"},
+        ]
 
     def get_scheduled_workouts_by_period(self, start: str, end: str) -> object:
         return [
@@ -58,13 +70,68 @@ class SyntheticGarmin(GarminReads):
             "workout": {
                 "workoutId": workout_id,
                 "workoutName": self._workouts[workout_id]["workoutName"],
-                "sportType": {"sportTypeKey": "running"},
+                "sportType": self._workouts[workout_id]["sportType"],
             },
         }
 
-    def upload_running_workout(self, workout: RunningWorkout) -> object:
+    def get_strength_benchmarks(self) -> object:
+        return deepcopy(self.benchmarks)
+
+    def save_strength_benchmark(
+        self, benchmark_id: int, body: dict[str, JsonValue]
+    ) -> None:
+        for record in self.benchmarks:
+            if (
+                record["benchmarkKey"] == body["benchmarkKey"]
+                and (record.get("id") or 0) == benchmark_id
+            ):
+                record.update(deepcopy(body))
+                record["id"] = benchmark_id or next(self._benchmark_ids)
+                return
+        raise GarminConnectNotFoundError()
+
+    def clear_strength_benchmark(self, benchmark_id: int) -> None:
+        for record in self.benchmarks:
+            if record.get("id") == benchmark_id:
+                keep = {k: record[k] for k in ("benchmarkKey", "benchmarkCategoryKey")}
+                record.clear()
+                record.update(keep)
+                return
+        raise GarminConnectNotFoundError()
+
+    def get_workout_types(self) -> object:
+        keys = {
+            1: "running",
+            2: "cycling",
+            3: "other",
+            4: "swimming",
+            5: "strength_training",
+            6: "cardio_training",
+            7: "yoga",
+            8: "pilates",
+            9: "hiit",
+            10: "multi_sport",
+            11: "mobility",
+        }
+        return {
+            "workoutSportTypes": [
+                {"sportTypeId": i, "sportTypeKey": key} for i, key in keys.items()
+            ]
+        }
+
+    def delete_workout(self, workout_id: int) -> None:
+        self.get_workout_by_id(workout_id)
+        del self._workouts[workout_id]
+        self._scheduled = {
+            sid: entry
+            for sid, entry in self._scheduled.items()
+            if entry[0] != workout_id
+        }
+
+    def upload_workout(self, payload: str) -> object:
+        workout = TypeAdapter(dict[str, JsonValue]).validate_json(payload)
         workout_id = next(self._workout_ids)
-        self._workouts[workout_id] = workout.to_dict() | {"workoutId": workout_id}
+        self._workouts[workout_id] = workout | {"workoutId": workout_id}
         return {"workoutId": workout_id}
 
     def get_workouts(self, start: int, limit: int) -> list[dict[str, JsonValue]]:

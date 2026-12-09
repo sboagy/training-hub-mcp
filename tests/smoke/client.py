@@ -14,7 +14,7 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
 from training_hub_mcp.server import FIXTURE_AUDIENCE, FIXTURE_ISSUER, READ_SCOPE
-from training_hub_mcp.tools.calendar import WRITE_SCOPE
+from training_hub_mcp.tools.calendar import BENCHMARK_SCOPE, WRITE_SCOPE
 
 
 def issue(directory: Path) -> None:
@@ -33,7 +33,7 @@ def issue(directory: Path) -> None:
     }
     variants: dict[str, dict[str, object]] = {
         "token": {},
-        "writer": {"scope": f"{READ_SCOPE} {WRITE_SCOPE}"},
+        "writer": {"scope": f"{READ_SCOPE} {WRITE_SCOPE} {BENCHMARK_SCOPE}"},
         "audience": {"aud": "other"},
         "issuer": {"iss": "other"},
         "expired": {"exp": 1},
@@ -87,6 +87,8 @@ async def probe(origin: str, token_path: Path) -> None:
                 "latest_only",
             },
             "garmin_list_due_runs": set(),
+            "garmin_list_workout_sports": set(),
+            "garmin_list_strength_benchmarks": set(),
             "list_workout_handoffs": set(),
             "garmin_get_workout_template": {"workout_id"},
             "garmin_list_workout_templates": {"start", "limit"},
@@ -235,6 +237,7 @@ async def calendar_cycle(url: str, token_path: Path) -> None:
         await client.call_tool("garmin_delete_scheduled_workout", {"schedule_id": last})
         assert await entries() == {}
         await structured_templates(client)
+        await all_sports_and_benchmarks(client)
         await handoff_cycle(client)
 
 
@@ -303,6 +306,75 @@ async def structured_templates(client: Client[StreamableHttpTransport]) -> None:
     await client.call_tool(
         "garmin_delete_scheduled_workout",
         {"schedule_id": scheduled.structured_content["schedule_id"]},
+    )
+
+
+async def all_sports_and_benchmarks(client: Client[StreamableHttpTransport]) -> None:
+    menu = await client.call_tool("garmin_list_workout_sports", {})
+    catalog = menu.structured_content
+    assert catalog is not None and len(catalog) == 11
+    for label, sport in catalog.items():
+        spec: dict[str, object] = {
+            "name": "Fixture workout",
+            "sport": label,
+            "duration_seconds": 60,
+        }
+        if label == "Multisport":
+            spec["segments"] = [
+                {"sport": "Bike", "steps": [{"seconds": 40}]},
+                {"sport": "Run", "steps": [{"seconds": 20}]},
+            ]
+        elif label == "Strength":
+            spec["steps"] = [
+                {
+                    "reps": 5,
+                    "exercise": "Barbell Back Squat",
+                    "benchmark_load": {
+                        "benchmark_key": "BARBELL_BACK_SQUAT",
+                        "percentage": 70,
+                    },
+                }
+            ]
+        create = await client.call_tool(
+            "garmin_create_workout_template",
+            {"workout_spec": spec, "request_id": str(uuid4())},
+        )
+        assert create.structured_content
+        ref = create.structured_content
+        await client.call_tool(
+            "garmin_edit_workout_template",
+            ref
+            | {"workout_spec": {"description": "Revised"}, "request_id": str(uuid4())},
+        )
+        read = await client.call_tool("garmin_get_workout_template", ref)
+        assert (
+            read.structured_content
+            and read.structured_content["sportType"]["sportTypeKey"] == sport
+        )
+        assert read.structured_content["description"] == "Revised"
+        await client.call_tool("garmin_delete_workout_template", ref)
+        gone = await client.call_tool(
+            "garmin_get_workout_template", ref, raise_on_error=False
+        )
+        assert gone.is_error
+
+    key = {"benchmark_key": "BARBELL_ROW"}
+    for weight in (40, 45):
+        saved = await client.call_tool(
+            "garmin_set_strength_benchmark",
+            key | {"value": {"weight": weight, "unit": "pound", "reps": 1}},
+        )
+        assert (
+            saved.structured_content and saved.structured_content["oneRepMax"] == weight
+        )
+    deleted = await client.call_tool("garmin_clear_strength_benchmark", key)
+    assert (
+        deleted.structured_content and deleted.structured_content["oneRepMax"] is None
+    )
+    read = await client.call_tool("garmin_list_strength_benchmarks", {})
+    assert read.structured_content and any(
+        b["benchmarkKey"] == "BARBELL_ROW" and b.get("id") is None
+        for b in read.structured_content["result"]
     )
 
 

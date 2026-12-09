@@ -194,3 +194,20 @@ Public DNS and TLS passed for `training-hub.tunetrees.com`. The Google Web clien
 2. Reboot the production Droplet during the agreed acceptance window. Once SSH is available, run `sudo docker service ls` and confirm the manager reports a locked swarm.
 3. Run `sudo docker swarm unlock` and enter the saved key at the interactive prompt. Keep the key off the Droplet’s disk and out of commands and logs.
 4. Verify the discovery endpoint returns HTTP 200 again. Repeat the authenticated read from both existing production connectors and record the results without personal data.
+
+
+### Garmin workout menu and strength benchmarks
+
+Use Garmin's workout-type catalog for structured library and calendar operations.
+Cover every sport in the mobile Create a Workout menu, including true Multisport
+with independently editable legs. Keep Stryd handoff eligibility restricted to
+runs. Treat deletion of a library template and removal of one scheduled use
+as separate operations.
+
+Read the athlete's complete strength benchmark catalog, including unset entries.
+Support native percentage-based workout loads as well as fixed exercise loads.
+Grant setting and clearing the account-wide benchmark separately from calendar
+writes. Existing OAuth grants retain their original permissions. Use synthetic
+athletes to verify all menu choices, native load references, saved maxes,
+calendar-only grants and read-only grants. Production rollout and device
+compatibility checks are separate from local acceptance.

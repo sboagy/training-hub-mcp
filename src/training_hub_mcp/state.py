@@ -608,6 +608,21 @@ class CalendarState:
         if conflict:
             raise ToolError("occurrence_unavailable")
 
+    @contextmanager
+    def template_deletion(self, workout_id: int) -> Generator[None]:
+        with self.transaction() as db:
+            db.execute(_BEGIN_IMMEDIATE)
+            self._check_template_available(db, workout_id)
+            active = db.execute(
+                """SELECT 1 FROM occurrence WHERE workout_id=? AND status!='cancelled'
+                   UNION ALL SELECT 1 FROM workout_edit
+                   WHERE workout_id=? AND stage!='done'""",
+                (workout_id, workout_id),
+            ).fetchone()
+            if active:
+                raise ToolError("unschedule_tracked_workout_first")
+            yield
+
     def begin_library_edit(self, request: UUID, intent: str, workout_id: int) -> None:
         # Zero denotes a library operation with no originating calendar occurrence.
         with self.transaction() as db:

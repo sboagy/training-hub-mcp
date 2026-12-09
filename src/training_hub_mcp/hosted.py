@@ -34,13 +34,14 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from training_hub_mcp.config import Settings
-from training_hub_mcp.tools.calendar import WRITE_SCOPE
+from training_hub_mcp.tools.calendar import BENCHMARK_SCOPE, WRITE_SCOPE
 
 EXPIRED_AUTHORIZATION = "Authorization expired."
 
 # The proxy scope translation hook receives only the upstream response. Carry
 # the consented local permission for the duration of a single token exchange.
-_calendar_grant: ContextVar[bool] = ContextVar("calendar_grant", default=False)
+_WRITE_SCOPES = (WRITE_SCOPE, BENCHMARK_SCOPE)
+_local_grant: ContextVar[tuple[str, ...]] = ContextVar("local_grant", default=())
 
 
 class GoogleSettings(BaseSettings):
@@ -129,7 +130,7 @@ class OwnerGoogleProvider(GoogleProvider):
             base_url=str(origin).rstrip("/"),
             redirect_path="/auth/callback",
             required_scopes=["openid"],
-            valid_scopes=["openid", WRITE_SCOPE] if calendar_writes else ["openid"],
+            valid_scopes=["openid", *_WRITE_SCOPES] if calendar_writes else ["openid"],
             extra_authorize_params={"scope": "openid"},
             forward_resource=False,
             enable_cimd=False,
@@ -220,7 +221,7 @@ class OwnerGoogleProvider(GoogleProvider):
         )
         if "openid" not in scopes:
             raise AuthorizeError("invalid_scope", "Google sign-in requires openid")
-        if WRITE_SCOPE in scopes and not self.calendar_writes:
+        if set(_WRITE_SCOPES).intersection(scopes) and not self.calendar_writes:
             if params.scopes is not None:
                 raise AuthorizeError("invalid_scope", "Calendar writes are disabled")
             scopes = ["openid"]
@@ -237,7 +238,8 @@ class OwnerGoogleProvider(GoogleProvider):
         txn = await self._transaction_store.get(key=request.query_params["txn_id"])
         if txn is None:
             return create_secure_html_response(EXPIRED_AUTHORIZATION, status_code=400)
-        if WRITE_SCOPE not in txn.scopes:
+        requested = set(txn.scopes).intersection(_WRITE_SCOPES)
+        if not requested:
             return page
         # Start an independent, read-only PKCE transaction if the owner chooses
         # it. FastMCP still handles both forms, CSRF, consent cookies and denial.
@@ -254,20 +256,44 @@ class OwnerGoogleProvider(GoogleProvider):
         read_url = "/authorize?" + urlencode(
             {k: v for k, v in params.items() if v is not None}
         )
-        notice = (
-            '<div class="info-box"><p>This connection can edit saved workouts and '
-            "create, schedule, move, and remove workouts from your Garmin calendar.</p>"
+        notice = '<div class="info-box">'
+        if WRITE_SCOPE in requested:
+            notice += (
+                "<p>This connection can create, edit, and delete Garmin "
+                "workouts and calendar entries.</p>"
+            )
+        if BENCHMARK_SCOPE in requested:
+            notice += (
+                "<p>This connection can set and clear your saved strength "
+                "benchmarks. This affects all workouts linked to those maxes.</p>"
+            )
+        if len(requested) == 2:
+            calendar_url = str(
+                URL(read_url).include_query_params(scope=f"openid {WRITE_SCOPE}")
+            )
+            notice += (
+                f'<p><a href="{escape(calendar_url, quote=True)}">'
+                "Continue with calendar changes only</a></p>"
+            )
+        notice += (
             f'<p><a href="{escape(read_url, quote=True)}">'
             "Continue with read-only access</a></p></div>"
-        ).encode()
+        )
+        label = (
+            "Allow calendar and benchmark changes"
+            if len(requested) == 2
+            else "Allow calendar changes"
+            if WRITE_SCOPE in requested
+            else "Allow benchmark changes"
+        )
         marker = b'<form id="consentForm"'
         body = bytes(page.body)
         if marker not in body:
             return create_secure_html_response(
                 "Calendar consent unavailable.", status_code=503
             )
-        page.body = body.replace(marker, notice + marker, 1).replace(
-            b">Allow Access</button>", b">Allow calendar changes</button>", 1
+        page.body = body.replace(marker, notice.encode() + marker, 1).replace(
+            b">Allow Access</button>", f">{label}</button>".encode(), 1
         )
         page.headers["content-length"] = str(len(page.body))
         return page
@@ -281,18 +307,22 @@ class OwnerGoogleProvider(GoogleProvider):
     def _translate_scopes_from_idp(self, scopes: list[str]) -> list[str]:
         if "openid" not in scopes:
             return []
-        return ["openid", WRITE_SCOPE] if _calendar_grant.get() else ["openid"]
+        return ["openid", *_local_grant.get()]
 
     async def exchange_authorization_code(
         self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode
     ) -> OAuthToken:
-        grant = _calendar_grant.set(
-            self.calendar_writes and WRITE_SCOPE in authorization_code.scopes
+        grant = _local_grant.set(
+            tuple(
+                s
+                for s in _WRITE_SCOPES
+                if self.calendar_writes and s in authorization_code.scopes
+            )
         )
         try:
             return await super().exchange_authorization_code(client, authorization_code)
         finally:
-            _calendar_grant.reset(grant)
+            _local_grant.reset(grant)
 
     async def exchange_refresh_token(
         self,
@@ -300,15 +330,17 @@ class OwnerGoogleProvider(GoogleProvider):
         refresh_token: RefreshToken,
         scopes: list[str],
     ) -> OAuthToken:
-        grant = _calendar_grant.set(
-            self.calendar_writes
-            and WRITE_SCOPE in refresh_token.scopes
-            and WRITE_SCOPE in scopes
+        grant = _local_grant.set(
+            tuple(
+                s
+                for s in _WRITE_SCOPES
+                if self.calendar_writes and s in refresh_token.scopes and s in scopes
+            )
         )
         try:
             return await super().exchange_refresh_token(client, refresh_token, scopes)
         finally:
-            _calendar_grant.reset(grant)
+            _local_grant.reset(grant)
 
     def get_routes(self, mcp_path: str | None = None) -> list[Route]:
         routes = super().get_routes(mcp_path)
@@ -359,11 +391,7 @@ class OwnerGoogleProvider(GoogleProvider):
             return None
         if not isinstance(grant_scopes, str):
             return None
-        scopes = (
-            ["openid", WRITE_SCOPE]
-            if WRITE_SCOPE in grant_scopes.split()
-            else ["openid"]
-        )
+        scopes = ["openid", *(s for s in _WRITE_SCOPES if s in grant_scopes.split())]
         return validated.model_copy(update={"scopes": scopes})
 
 
