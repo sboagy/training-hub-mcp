@@ -19,7 +19,7 @@ from training_hub_mcp.models import (
 )
 
 READ_ONLY = ToolAnnotations(
-    readOnlyHint=True, destructiveHint=False, idempotentHint=True
+    read_only_hint=True, destructive_hint=False, idempotent_hint=True
 )
 
 

@@ -55,7 +55,7 @@ def register_calendar(
             today = datetime.now(timezone).date()
             return await adapter.call(lambda c: editor.due_runs(c, today))
 
-    @server.tool(auth=write, annotations=ToolAnnotations(destructiveHint=False))
+    @server.tool(auth=write, annotations=ToolAnnotations(destructive_hint=False))
     async def garmin_create_workout_template(
         workout_spec: CreateRunSpec, request_id: UUID
     ) -> TemplateRef:
@@ -66,7 +66,7 @@ def register_calendar(
             lambda c: editor.create_template(c, request_id, workout_spec)
         )
 
-    @server.tool(auth=write, annotations=ToolAnnotations(destructiveHint=False))
+    @server.tool(auth=write, annotations=ToolAnnotations(destructive_hint=False))
     async def garmin_create_and_schedule_workout(
         date_ymd: date, workout_spec: CreateRunSpec, request_id: UUID
     ) -> ScheduledWorkout:
@@ -77,7 +77,7 @@ def register_calendar(
             lambda c: editor.schedule(c, request_id, date_ymd, workout_spec)
         )
 
-    @server.tool(auth=write, annotations=ToolAnnotations(destructiveHint=False))
+    @server.tool(auth=write, annotations=ToolAnnotations(destructive_hint=False))
     async def garmin_schedule_workout(
         date_ymd: date, workout_id: PositiveInt, request_id: UUID
     ) -> ScheduledWorkout:

@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "An MCP server for multi-sport training and nutrition."
 requires-python = ">=3.13"
 dependencies = [
-    "fastmcp>=3,<4",
+    "fastmcp>=3,<5",
     "anyio",
     "cryptography",
     "py-key-value-aio[filetree]",
