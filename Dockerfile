@@ -1,7 +1,7 @@
 FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 
 # Python 3.15.2, pinned to the multi-platform runtime manifest.
-FROM cgr.dev/chainguard/python@sha256:132d5a4bcae283946e429b5f727acd8e13188c56d8cc0dc86a9c4e4c7be50797 AS runtime
+FROM cgr.dev/chainguard/python@sha256:1dca1874f8172e0dcd241189a0677e59295b9615983dd29eed68a012d33d3613 AS runtime
 FROM runtime AS build
 USER root
 WORKDIR /app
