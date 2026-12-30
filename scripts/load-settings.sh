@@ -9,7 +9,7 @@ fail() {
 
 # Read the versioned template as data, never as a shell script.
 load_settings() {
-	local line key value mode=$1 template=.env.$1.template
+	local line key value mode=$1 template="${3:-.env.$1.template}"
 	[[ -f $template ]] || fail "Missing $template."
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%$'\r'}
@@ -19,7 +19,8 @@ load_settings() {
 		[[ $line == *=* ]] || fail "Expected KEY=value in $template."
 		key=${line%%=*}
 		case "$mode/$key" in
-		production/MCP_DOMAIN | production/DEPLOY_STATE | production/DROPLET_IP) ;;
+		production/MCP_DOMAIN) if [[ ${2:-} == --backup ]]; then continue; fi ;;
+		production/DEPLOY_SSH_HOST | production/DEPLOY_STATE | production/DROPLET_IP) ;;
 		production/MCP_ATHLETE_TIMEZONE | production/MCP_CALENDAR_WRITES | production/SECRET_VERSION | production/PROVIDER_KEY_REF | production/DO_SSH_KEY_ID | production/OPERATOR_IPV4 | production/DO_PROJECT | production/DO_TOKEN_REF | production/DROPLET_NAME)
 			if [[ ${2:-} != --provision ]]; then continue; fi
 			;;

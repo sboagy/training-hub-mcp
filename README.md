@@ -1,6 +1,7 @@
 # Training Hub MCP
 
 For production setup and recovery, see the [DigitalOcean operator runbook](deploy/README.md).
+Check operator access without deploying using [`scripts/deploy-production.sh --check-ssh`](deploy/README.md#ssh-access).
 For a [routine update](deploy/README.md#routine-image-update), run
 `scripts/publish-release.sh` then `scripts/deploy-production.sh` on the approved commit.
 Deployment reads `.env.production.template` directly in any worktree. Use `--provision` only for deliberate full-stack changes.

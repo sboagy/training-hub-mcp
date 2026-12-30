@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 
 # shellcheck source=scripts/load-settings.sh
 source scripts/load-settings.sh
+# shellcheck source=scripts/production-ssh.sh
+source scripts/production-ssh.sh
 
 load_release() {
 	local image
@@ -41,42 +43,55 @@ provision() {
 # streaming it, so a failed vault read cannot create an empty Swarm secret.
 push_secret() {
 	local target=$1 ref=$2 remote_name="training_hub_${1}_${SECRET_VERSION}"
-	if "${remote[@]}" docker secret inspect --format '{{.ID}}' "$remote_name" >/dev/null 2>&1; then return; fi
+	if grep -Fxq "$remote_name" <<<"$3"; then return; fi
 	local value
 	value=$(op read --no-newline "$ref")
 	[[ -n $value ]] || fail 'Empty secret. Check the 1Password reference.'
 	if [[ $target == provider_session_key ]]; then
 		printf '%s' "$value" | python3 -c 'import base64,sys; assert len(base64.b64decode(sys.stdin.buffer.read(), validate=True)) == 32'
 	fi
-	printf '%s' "$value" | "${remote[@]}" docker secret create "$remote_name" - >/dev/null
+	printf '%s' "$value" | stream_admin upload docker secret create "$remote_name" -
 }
 
 install_stack() {
-	"${remote[@]}" cloud-init status --wait >/dev/null
-	"${remote[@]}" bash -s -- "$private_ip" <deploy/bootstrap.sh
+	local bootstrap installed_secrets
+	bootstrap=$(cat deploy/bootstrap.sh)
+	run_admin bash -c "cloud-init status --wait || exit 1
+$bootstrap" -- "$private_ip"
+	installed_secrets=$(stream_admin download docker secret ls --format '{{.Name}}')
 	# Keep the template off stdin so SSH cannot consume the next secret reference.
 	while IFS='=' read -r name ref <&3; do
 		[[ $ref == op://* ]] || continue
 		lower=$(tr '[:upper:]' '[:lower:]' <<<"$name")
-		push_secret "$lower" "$ref"
+		push_secret "$lower" "$ref" "$installed_secrets"
 	done 3<.env.template
-	push_secret provider_session_key "$PROVIDER_KEY_REF"
-	docker stack config -c deploy/stack.yaml | "${remote[@]}" docker stack deploy --detach=true --resolve-image always --compose-file - training_hub
+	push_secret provider_session_key "$PROVIDER_KEY_REF" "$installed_secrets"
+	docker stack config -c deploy/stack.yaml | stream_admin upload docker stack deploy --detach=true --resolve-image always --compose-file - training_hub
 }
 
-[[ $# == 0 || ($# == 1 && $1 == --provision) ]] || fail 'Usage: scripts/deploy-production.sh [--provision]'
+[[ $# -le 1 ]] || fail 'Usage: scripts/deploy-production.sh [--check-ssh|--provision]'
+case "${1-}" in
+'') mode=update ;;
+--provision) mode=provision ;;
+--check-ssh) mode=check ;;
+*) fail 'Usage: scripts/deploy-production.sh [--check-ssh|--provision]' ;;
+esac
 load_settings production "$@"
-load_release
+if [[ $mode == check ]]; then
+	MCP_RELEASE_IMAGE=
+else
+	load_release
+fi
 export DEPLOY_STATE="${DEPLOY_STATE:-$HOME/Library/Application Support/training-hub-mcp/production-deploy}"
 [[ $DEPLOY_STATE == /* ]] || fail 'DEPLOY_STATE must be an absolute path.'
 [[ ${MCP_DOMAIN:-} =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ && $MCP_DOMAIN == *.* ]] ||
 	fail 'Set MCP_DOMAIN in .env.production.template.'
-if [[ $# == 1 ]]; then
+if [[ $mode == provision ]]; then
 	provision
 else
 	ip=${DROPLET_IP:?Set DROPLET_IP in .env.production.template for the existing service}
 fi
-[[ $ip =~ ^[0-9]+(\.[0-9]+){3}$ ]] || fail 'Expected a Droplet IPv4 address.'
+configure_ssh "$ip"
 python3 - "$MCP_DOMAIN" "$ip" <<'DNS'
 import socket
 import sys
@@ -86,54 +101,25 @@ addresses = {entry[4][0] for entry in socket.getaddrinfo(domain, 443, type=socke
 if addresses != {expected}:
     sys.exit("Set the hostname's DNS to the selected Droplet before deploying HTTPS.")
 DNS
-[[ -s $DEPLOY_STATE/known_hosts ]] || {
-	echo "Verify the Droplet's SSH host key in the DigitalOcean console and save the verified entry in $DEPLOY_STATE/known_hosts."; exit 1
-}
-remote=(ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=\"$DEPLOY_STATE/known_hosts\"" "root@$ip")
-
-if [[ $# == 1 ]]; then
+rollout=$(cat deploy/rollout.sh)
+[[ -n $rollout ]] || fail 'Missing rollout script.'
+if [[ $mode == provision ]]; then
+	start_stream_session
 	install_stack
-else
-	# Never fall back to provisioning on SSH, service or image errors.
-	"${remote[@]}" bash -s -- "$MCP_RELEASE_IMAGE" "$MCP_DOMAIN" <<'UPDATE'
-set -euo pipefail
-service=training_hub_hub
-docker service inspect --format '{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}}' "$service" |
-	grep -Fx "MCP_PUBLIC_URL=https://$2" >/dev/null || {
-	echo 'Expected production service and domain were not found.' >&2
-	exit 1
-}
-current=$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "$service")
-if [[ $current != "$1" ]]; then
-	docker service update --detach=true --image "$1" "$service"
 fi
-UPDATE
-fi
-"${remote[@]}" bash -s -- "$MCP_RELEASE_IMAGE" <<'VERIFY'
-set -euo pipefail
-for ((attempt = 0; attempt < 90; attempt++)); do
-	state=$(docker service inspect --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' training_hub_hub)
-	case "$state" in paused | rollback*) echo "Service update status: $state" >&2; exit 1 ;; esac
-	container=$(docker ps --filter label=com.docker.swarm.service.name=training_hub_hub --filter health=healthy --quiet)
-	if [[ -n $container && $state != updating ]] && [[ $(docker inspect --format '{{.Config.Image}}' "$container") == "$1" ]]; then
-		exit 0
-	fi
-	sleep 3
-done
-echo 'The requested image failed to become healthy within the deployment window.' >&2
-exit 1
-VERIFY
-if [[ $# == 1 ]]; then
+# Send only static script text and validated public arguments on the command
+# line. Leave stdin attached to the terminal for the Droplet's sudo prompt.
+run_admin bash -c "$rollout" -- "$mode" "$MCP_DOMAIN" "$MCP_RELEASE_IMAGE"
+if [[ $mode == check ]]; then exit 0; fi
+if [[ $mode == provision ]]; then
 	# Stage and validate before making a persistent config active.
 	sed "s/{\$MCP_DOMAIN}/$MCP_DOMAIN/g" deploy/Caddyfile |
-		"${remote[@]}" 'cat > /etc/training-hub-mcp/Caddyfile'
-	"${remote[@]}" bash -s <<'CADDY'
-set -euo pipefail
+		stream_admin upload bash -c 'set -euo pipefail
+cat > /etc/training-hub-mcp/Caddyfile
 caddy validate --adapter caddyfile --config /etc/training-hub-mcp/Caddyfile
 install -m 0644 /etc/training-hub-mcp/Caddyfile /etc/caddy/Caddyfile
 systemctl enable --now caddy
-systemctl reload caddy
-CADDY
+systemctl reload caddy'
 fi
 curl --fail --silent --show-error --retry 12 --retry-all-errors --max-time 10 "https://$MCP_DOMAIN/.well-known/oauth-authorization-server" |
 	jq -e --arg origin "https://$MCP_DOMAIN" '(.issuer|rtrimstr("/"))==$origin and .authorization_endpoint==($origin+"/authorize")' >/dev/null

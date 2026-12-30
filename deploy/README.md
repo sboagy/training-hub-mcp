@@ -20,6 +20,29 @@ The operator's launcher resolves only the settings needed for the selected mode.
 Keep credentials out of the template. Secret fields ending in `_REF` retain
 their references until provisioning needs the corresponding secret.
 
+### SSH access
+
+Set `DEPLOY_SSH_HOST` to the SSH config alias for the operator account. The
+default `do-training-hub` uses the Mac's existing SSH configuration for the
+login user and YubiKey identities. SSH connects to `DROPLET_IP` and checks
+that IP against the pinned key in `DEPLOY_STATE/known_hosts`. Keep both the
+alias and the pin on the Mac across worktrees.
+
+To test access before publishing, run this in an interactive Mac terminal.
+
+```bash
+scripts/deploy-production.sh --check-ssh
+```
+
+Touch the registered YubiKey when prompted. Enter the Droplet operator's
+password at the remote `sudo` prompt. The check validates DNS, SSH, sudo,
+and read access to the Swarm service with the expected public URL. It skips
+release lookup, changes to the service and calls to the public endpoint.
+A successful check does not test the new image. The operator needs permission
+to run the deployment script with sudo. Leave direct root login disabled.
+
+### Release commands
+
 For each approved application release, run these commands on the Mac.
 
 ```bash
@@ -45,7 +68,9 @@ preserving the running configuration, calendar write policy, secrets and mounts.
 It skips the update when the digest already matches. Both paths check service
 health, OAuth discovery and the HTTP 401 challenge. Allow for a brief interruption
 on the single node. The current public defaults require no local Docker engine,
-DigitalOcean API token or 1Password CLI for routine updates. SSH still requires your configured key.
+DigitalOcean API token or 1Password CLI for routine updates. The update and health check share one
+interactive SSH session and one sudo invocation. SSH and sudo handle their own
+prompts. Never put a sudo password in a template or environment variable.
 If the service is missing or locked, investigate before attempting provisioning.
 
 ## Provision and verify the VM
@@ -66,7 +91,16 @@ ssh-keyscan -t ed25519 "$DROPLET_IP" > "$DEPLOY_STATE/candidate_host_key"
 ssh-keygen -lf "$DEPLOY_STATE/candidate_host_key"
 ```
 
-After an exact match, copy the candidate to `$DEPLOY_STATE/known_hosts`. Ensure your SSH client offers the private key corresponding to the public key selected for the Droplet.
+After an exact match, copy the candidate to `$DEPLOY_STATE/known_hosts`. For a fresh VM, establish the operator account with sudo and its SSH key before using the deployment alias. The DigitalOcean provisioning key and the configured operator identity can differ. Verify the alias with the operator account before running the stack deployment.
+
+### Data transfers
+
+Full provisioning, backup and restore use a temporary private SSH control
+socket to reuse the authenticated connection. Each privileged command may
+ask for sudo again. A separate channel without a terminal carries secret
+values or binary data through a private named pipe on the Droplet. The
+pipe stores no file contents. Transfers time out after ten minutes. The
+scripts request cleanup of the pipe and close the connection on exit.
 
 ## Configure or replace the full stack
 
@@ -74,7 +108,7 @@ After an exact match, copy the candidate to `$DEPLOY_STATE/known_hosts`. Ensure 
 2. Point the chosen hostname's DNS A record at the Droplet. Verify the hostname resolves to the intended address. Register `https://<hostname>/auth/callback` on the Google web OAuth client. Both coaching clients use `https://<hostname>/mcp`.
 3. Supply the provisioning variables above via exports or references in `.env.production.template`. Check `MCP_ATHLETE_TIMEZONE`, `SECRET_VERSION` (use the current version on redeploy), and `PROVIDER_KEY_REF` for the dedicated base64-encoded 32-byte provider wrapping key. The current `MCP_CALENDAR_WRITES=true` offers opt-in write consent. Use `false` to disable writes. The tracked `.env.template` supplies Google and OAuth secret references. To authenticate DigitalOcean via 1Password, set `DO_TOKEN_REF` to a vault reference. An exported `DIGITALOCEAN_ACCESS_TOKEN` takes precedence.
 4. Run `scripts/deploy-production.sh --provision` yourself in the operator terminal. This mode may invoke `op read`. It resumes provisioning, verifies DNS and SSH, sets up Docker and Caddy, reuses existing versioned Swarm secrets, creates missing ones and deploys the stack. It retains the application volume. Confirm the resulting IP matches `DROPLET_IP` before routine updates.
-5. After first bootstrap, use the verified SSH connection and run `docker swarm unlock-key` privately. Save the unlock key in your vault. After a daemon restart, use `docker swarm unlock` interactively. Keep the unlock key separate from the provider wrapping key.
+5. After first bootstrap, use the verified SSH connection and run `sudo docker swarm unlock-key` privately. Save the unlock key in your vault. After a daemon restart, use `sudo docker swarm unlock` interactively. Keep the unlock key separate from the provider wrapping key.
 6. Run one-shot provider setup with the service container's UID and mounts. Use `garmin-login` with an interactive terminal, or stream a verified operator token store via stdin to `garmin-import`. The command validates the session and saves an encrypted envelope. For Cronometer, stream the JSON username/password pair from the approved operator vault item via stdin to `cronometer-login`. On an active service, schedule a maintenance interval for credential replacement and restart the service afterward. The host requires no 1Password credentials.
 7. Link Gemini and ChatGPT to the new hostname. Check an owner-authenticated read on both clients and confirm it survives service replacement. Keep the working Mac endpoint until production acceptance.
 
@@ -82,10 +116,10 @@ After an exact match, copy the candidate to `$DEPLOY_STATE/known_hosts`. Ensure 
 
 The weekly DigitalOcean backup covers the VM. For an independent copy before a migration, use an RSA backup recipient certificate whose private key you control. OpenSSL 3 runs on the operator Mac. Keep the certificate, recipient key and matching Swarm secret versions available for recovery.
 
-1. Schedule maintenance. Scale the service to zero with `docker service scale --detach=false training_hub_hub=0` over verified SSH and finish any one-shot login.
-2. On the Mac, set `DROPLET_IP`, `DEPLOY_STATE` and `BACKUP_CERT`. Run `scripts/backup-state.sh backup /private/operator/location/state.der` with a fresh filename. It streams the state over SSH and encrypts the archive locally with AES-256-GCM. The backup recipient’s private key stays on the Mac.
-3. Set `BACKUP_PRIVATE_KEY` and run `scripts/backup-state.sh restore /private/operator/location/state.der`. The script prints a new, private restore directory on the Droplet. Validate the restored SQLite databases with `PRAGMA integrity_check` and verify provider envelopes with the corresponding secret version. Preserve the original volume until acceptance. Bring the service back with `docker service scale --detach=false training_hub_hub=1`.
-4. For a release rollback with a compatible state format, use `docker service rollback --detach=false training_hub_hub`. For an incompatible migration, stop the service first, select the verified pre-migration state and redeploy the matching image digest and secrets.
+1. Schedule maintenance. Scale the service to zero with `sudo docker service scale --detach=false training_hub_hub=0` over verified SSH and finish any one-shot login.
+2. On the Mac, export `BACKUP_CERT`. The script uses the same SSH alias, IP, and host pin as deployment. Run `scripts/backup-state.sh backup /private/operator/location/state.der` with a fresh filename. It streams the state over SSH and encrypts the archive locally with AES-256-GCM. The backup recipient’s private key stays on the Mac.
+3. Set `BACKUP_PRIVATE_KEY` and run `scripts/backup-state.sh restore /private/operator/location/state.der`. The script prints a new, private restore directory on the Droplet. Validate the restored SQLite databases with `PRAGMA integrity_check` and verify provider envelopes with the corresponding secret version. Preserve the original volume until acceptance. Bring the service back with `sudo docker service scale --detach=false training_hub_hub=1`.
+4. For a release rollback with a compatible state format, use `sudo docker service rollback --detach=false training_hub_hub`. For an incompatible migration, stop the service first, select the verified pre-migration state and redeploy the matching image digest and secrets.
 
 ## Rotate the provider wrapping key
 
