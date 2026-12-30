@@ -208,11 +208,20 @@ class GarminAdapter:
     async def activities(
         self, start: date, end: date, sport: str | None
     ) -> list[Activity]:
-        return await self.call(
+        # Garmin reports strength_training on activities but can reject it
+        # as a search filter. Match that exact type in the requested range.
+        local_strength = sport == "strength_training"
+        provider_filter = None if local_strength else sport
+        activities = await self.call(
             lambda c: TypeAdapter(list[Activity]).validate_python(
-                c.get_activities_by_date(start.isoformat(), end.isoformat(), sport)
+                c.get_activities_by_date(
+                    start.isoformat(), end.isoformat(), provider_filter
+                )
             )
         )
+        if local_strength:
+            return [activity for activity in activities if activity.sport == sport]
+        return activities
 
     async def details(self, activity_id: int) -> ActivityDetails:
         def read(client: GarminReads) -> ActivityDetails:

@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from fastmcp import FastMCP
 from garminconnect.exceptions import (
     GarminConnectAuthenticationError,
     GarminConnectNotFoundError,
@@ -14,8 +15,47 @@ from garminconnect.exceptions import (
 from training_hub_mcp.adapters import garmin
 from training_hub_mcp.adapters.garmin import GarminAdapter, ProviderError, token_session
 from training_hub_mcp.adapters.synthetic import DAY, SyntheticGarmin
+from training_hub_mcp.tools.garmin import register
 
 DAY_KEY = date.fromisoformat(DAY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sport", "provider_filter", "expected_ids"),
+    [
+        ("strength_training", None, [4, 2]),
+        (None, None, [4, 3, 2, 1]),
+        ("running", "running", [3]),
+    ],
+)
+async def test_activity_search_filters_strength_locally(
+    sport: str | None, provider_filter: str | None, expected_ids: list[int]
+) -> None:
+    provider = Mock(spec=SyntheticGarmin)
+    run = {"activityId": 3, "activityType": {"typeKey": "running"}}
+    provider.get_activities_by_date.return_value = (
+        [run]
+        if provider_filter
+        else [
+            {"activityId": 4, "activityType": {"typeKey": "strength_training"}},
+            run,
+            {"activityId": 2, "activityTypeDTO": {"typeKey": "strength_training"}},
+            {"activityId": 1, "activityType": {"typeKey": "fitness_equipment"}},
+        ]
+    )
+    server = FastMCP("offline")
+    register(server, GarminAdapter(lambda: provider))
+    args = {"start_date": "2000-01-01", "end_date": "2000-01-30"}
+    if sport is not None:
+        args["sport_type"] = sport
+    response = await server.call_tool("garmin_list_activities", args)
+    provider.get_activities_by_date.assert_called_once_with(
+        "2000-01-01", "2000-01-30", provider_filter
+    )
+    data = response.structured_content
+    assert data is not None
+    assert [item["activity_id"] for item in data["result"]] == expected_ids
 
 
 @pytest.mark.asyncio

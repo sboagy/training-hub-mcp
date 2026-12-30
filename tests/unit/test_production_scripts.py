@@ -32,13 +32,19 @@ git)
 gh)
     case "$1 $2" in
     'workflow run') echo https://example.invalid/actions/runs/42 ;;
-    'run watch') exit "${WATCH_EXIT:-0}" ;;
+    'run watch')
+        if [[ $(grep -c '^gh run watch ' "$HOME/calls") -le ${WATCH_404S:-0} ]]; then
+            echo 'failed to get run: HTTP 404: Not Found (https://example.invalid)' >&2
+            exit 1
+        fi
+        exit "${WATCH_EXIT:-0}" ;;
     'run list')
         printf '[{"databaseId":42,"conclusion":"%s","headSha":"%s"}]\n' \
             "${CONCLUSION:-success}" "${RUN_SHA:-$REVISION}" ;;
     'run view') echo "index build MCP_RELEASE_IMAGE=$IMAGE" ;;
     *) exit 51 ;;
     esac ;;
+sleep) exit 0 ;;
 python3)
     [[ "$2" == "$DOMAIN" && "$3" == "$IP" ]]
     exit "${DNS_EXIT:-0}" ;;
@@ -191,6 +197,7 @@ def checkout(tmp_path: Path) -> Path:
     for cmd in (
         "git",
         "gh",
+        "sleep",
         "ssh",
         "docker",
         "curl",
@@ -237,6 +244,26 @@ def run_script(
     )
     assert (result.returncode == 0) == success, result.stderr
     return (root / "calls").read_text() if (root / "calls").exists() else ""
+
+
+@pytest.mark.parametrize(
+    ("missing", "watch_exit", "attempts", "success"),
+    [(2, 0, 3, True), (10, 0, 5, False), (0, 1, 1, False), (1, 1, 2, False)],
+)
+def test_publish_retries_only_run_lookup_404(
+    checkout: Path, missing: int, watch_exit: int, attempts: int, success: bool
+) -> None:
+    calls = run_script(
+        checkout,
+        PUBLISH,
+        success=success,
+        WATCH_404S=str(missing),
+        WATCH_EXIT=str(watch_exit),
+    )
+    assert calls.count("gh workflow run ") == 1
+    assert calls.count("gh run watch 42 ") == attempts
+    assert calls.count("sleep ") == attempts - 1
+    assert ("gh run view 42 " in calls) == success
 
 
 def test_publish_then_update_only_image(checkout: Path) -> None:
