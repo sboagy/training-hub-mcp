@@ -36,7 +36,8 @@ repos:
         always_run: true
       - id: shellcheck
         name: ShellCheck
-        entry: shellcheck --severity=style
+        # Follow sourced helpers across pre-commit batches.
+        entry: shellcheck -x --severity=style
         language: system
         types: [shell]
       - id: shfmt
