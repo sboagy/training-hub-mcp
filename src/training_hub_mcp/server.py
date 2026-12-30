@@ -21,7 +21,7 @@ from fastmcp.server.http import StarletteWithLifespan
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools.base import ToolResult
 from mcp.types import CallToolRequestParams
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from training_hub_mcp.adapters.calendar import CalendarEditor
 from training_hub_mcp.adapters.cronometer import CronometerAdapter
@@ -62,6 +62,56 @@ class LocalVerifier(TokenVerifier):
         return AccessToken(token=token, client_id="local-operator", scopes=[READ_SCOPE])
 
 
+def _unit_hint(path: tuple[str | int, ...]) -> str | None:
+    if path[-2:] == ("pool", "unit"):
+        return "Use meter or yard for pool length."
+    if path[-3:] == ("weight", "manual", "unit"):
+        return "Use kg or lb for manual weight."
+    if path[-1:] == ("unit",) and ("target" in path or "secondary_target" in path):
+        return "Choose a supported intensity target unit such as watts, bpm or rpm."
+    return None
+
+
+def _workout_validation_hint(error: ValidationError) -> str:
+    # Never echo client input, arbitrary field names or provider errors.
+    issues = error.errors(include_input=False, include_context=False)
+    hints = {
+        "reps": "Use a positive integer for reps.",
+        "repetitions": "Use a positive integer for repeat rounds.",
+        "percentage": "Use a benchmark percentage above 0 and at most 200.",
+        "weight": "Use manual, bodyweight or verbal weight.",
+        "weight_kg": "Use a positive weight in kg.",
+        "heart_rate_bpm": "Use integer bpm from 1 through 255.",
+        "request_id": "Supply a UUID as request_id.",
+    }
+    for issue in issues:
+        path = issue["loc"]
+        if unit_hint := _unit_hint(path):
+            return unit_hint
+        if issue["type"] == "value_error":
+            # Workout model validators use constant, input-free messages.
+            reason = issue.get("msg", "").removeprefix("Value error, ")
+            if reason.startswith(
+                (
+                    "Choose ",
+                    "Supply ",
+                    "Pair category",
+                    "Use weight",
+                    "An exercise",
+                    "Remove exercise",
+                    "skip_last_rest",
+                    "The duration",
+                )
+            ):
+                return reason
+        if path and (hint := hints.get(str(path[-1]))):
+            return hint
+    return (
+        "Check the workout fields and choose one ending "
+        "per step. For strength see garmin_get_workout_step_schema."
+    )
+
+
 class SafeArguments(Middleware):
     async def on_call_tool(
         self,
@@ -70,7 +120,15 @@ class SafeArguments(Middleware):
     ) -> ToolResult:
         try:
             return await call_next(context)
-        except ToolValidationError:
+        except ToolValidationError as error:
+            if context.message.name in {
+                "garmin_create_workout_template",
+                "garmin_edit_workout_template",
+                "garmin_create_and_schedule_workout",
+                "garmin_edit_scheduled_workout",
+            } and isinstance(error.__cause__, ValidationError):
+                hint = _workout_validation_hint(error.__cause__)
+                raise ToolError("invalid_arguments. " + hint) from None
             raise ToolError("invalid_arguments") from None
 
 

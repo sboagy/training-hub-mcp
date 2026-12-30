@@ -231,6 +231,9 @@ class SyntheticGarmin(GarminReads):
             "duration": 1200,
         }
 
+    def get_activity_workouts(self, activity_id: str) -> object:
+        return []
+
     def get_activity_exercise_sets(self, activity_id: str) -> object:
         return {
             "exerciseSets": [{"setType": "ACTIVE", "repetitions": 8, "duration": 30}]

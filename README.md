@@ -150,6 +150,13 @@ See [AGENTS.md](AGENTS.md) for the full local validation commands.
 
 ### Structured Garmin workouts
 
+For strength training, start with [the coach's guide](docs/strength-workouts.md).
+It includes [a full-body workout](tests/fixtures/strength_full_body.json),
+[actual MCP output for synthetic sets](tests/fixtures/strength_activity_output.json)
+and instructions for comparing an original prescription with a current template
+and completed sets. In chat, ask for `garmin_get_workout_step_schema` and
+`garmin_search_strength_exercises`.
+
 Use `garmin_create_workout_template` to save a workout in the Garmin library.
 Use `garmin_create_and_schedule_workout` with the same specification and a
 `date_ymd` to save and schedule a new template. Both take a `request_id` UUID
@@ -247,8 +254,9 @@ and any reported max, reps, unit and linked exercises. Use the exact
 ]}
 ```
 
-This writes a native benchmark reference and percentage. Garmin needs a saved
-max to calculate a load. For a fixed load use `weight_kg`. A step edit can
+This writes a native benchmark reference and percentage. Training Hub checks
+for a saved max and a matching exercise link. For a fixed load use `weight_kg`
+or `weight` with manual mode and units of `lb` or `kg`. A step edit can
 switch between the two or clear its load, without changing the athlete's max.
 
 `garmin_set_strength_benchmark` creates or updates a saved value in kilograms

@@ -83,3 +83,7 @@ gitleaks git --redact --no-banner --log-opts=--all
 Install commit-time checks with `uv run --locked pre-commit install`. CI runs
 the hooks over the whole checkout on Python 3.13 and the pinned stable runtime
 and scans full Git history. Every check must finish with zero diagnostics.
+
+## op 1Password cli invocation
+
+Any commands that use `op` you must explicitly ask me to execute in a terminal.

@@ -1,4 +1,5 @@
 import base64
+import json
 import re
 import secrets
 from hashlib import sha256
@@ -287,12 +288,50 @@ async def list_hosted_tools(http: httpx.AsyncClient, token: str) -> set[str]:
     )
     response.raise_for_status()
     tools = {tool["name"]: tool for tool in response.json()["result"]["tools"]}
+    for name in (
+        "garmin_search_strength_exercises",
+        "garmin_get_workout_step_schema",
+        "garmin_get_strength_prescription",
+    ):
+        assert tools[name]["annotations"]["readOnlyHint"] is True
+    details = json.dumps(tools["garmin_get_activity_details"]["outputSchema"])
+    assert all(k in details for k in ("weight_kg", "probability", "workout_step_index"))
+    template = json.dumps(tools["garmin_get_workout_template"]["outputSchema"])
+    assert all(k in template for k in ("exerciseName", "weightValue", "stepOrder"))
     assert tools["garmin_get_calendar"]["annotations"] == {
         "readOnlyHint": True,
         "destructiveHint": False,
         "idempotentHint": True,
     }
     if "garmin_create_and_schedule_workout" in tools:
+        for tool_name in (
+            "garmin_create_workout_template",
+            "garmin_create_and_schedule_workout",
+            "garmin_edit_workout_template",
+            "garmin_edit_scheduled_workout",
+        ):
+            schema = tools[tool_name]["inputSchema"]
+            data = json.dumps(schema)
+            assert all(
+                field in data
+                for field in (
+                    "category",
+                    "exercise",
+                    "reps",
+                    "manual",
+                    "verbal",
+                    "bodyweight",
+                    "benchmark_load",
+                    "heart_rate_bpm",
+                    "segments",
+                    "repetitions",
+                )
+            )
+            if "edit" in tool_name:
+                assert "step_edits" in data
+                assert "step_order" in data
+            for ref in re.findall(r'"#/\$defs/([^"]+)"', data):
+                assert ref in schema["$defs"]
         assert (
             tools["garmin_create_and_schedule_workout"]["annotations"][
                 "destructiveHint"
@@ -369,10 +408,8 @@ async def test_hosted_calendar_grants(
         calendar = await link_test_client(http, client_id=client_id, calendar_only=True)
         assert calendar.scope == f"openid {WRITE_SCOPE}"
         calendar_tools = await list_hosted_tools(http, calendar.access_token)
-        assert (
-            write_tool in calendar_tools
-            and "garmin_set_strength_benchmark" not in calendar_tools
-        )
+        assert write_tool in calendar_tools
+        assert "garmin_set_strength_benchmark" not in calendar_tools
 
         reader = await link_test_client(http, client_id=client_id, read_only=True)
         assert reader.scope == "openid"
@@ -387,6 +424,7 @@ async def test_hosted_calendar_grants(
         assert "resolve_workout_handoff" not in writer_tools
         assert "prepare_stryd_handoff" not in writer_tools
         assert "record_stryd_handoff" not in writer_tools
+        await check_strength_tools(http, writer.access_token, reader.access_token)
         request = {
             "jsonrpc": "2.0",
             "id": 2,
@@ -471,6 +509,102 @@ async def test_hosted_calendar_grants(
             call.kwargs["scope"] == "openid" for call in exchange.await_args_list
         )
         assert all(call.kwargs["scope"] == "openid" for call in refresh.await_args_list)
+
+
+def invalid_workout_units() -> list[tuple[dict[str, object], str]]:
+    return [
+        ({"pool": {"length": 25, "unit": "invalid"}}, "meter or yard"),
+        (
+            {"steps": [{"seconds": 5, "target": {"unit": "invalid"}}]},
+            "intensity target",
+        ),
+        (
+            {"steps": [{"seconds": 5, "secondary_target": {"unit": "invalid"}}]},
+            "intensity target",
+        ),
+        (
+            {
+                "steps": [
+                    {
+                        "seconds": 5,
+                        "weight": {"mode": "manual", "value": 10, "unit": "invalid"},
+                    }
+                ]
+            },
+            "kg or lb",
+        ),
+    ]
+
+
+async def check_strength_tools(
+    http: httpx.AsyncClient, writer: str, reader: str
+) -> None:
+    async def call(
+        name: str, arguments: dict[str, object], bearer: str
+    ) -> httpx.Response:
+        response = await http.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 23,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            },
+            headers={
+                "Authorization": f"Bearer {bearer}",
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        response.raise_for_status()
+        return response
+
+    guide = (await call("garmin_get_workout_step_schema", {}, reader)).json()["result"][
+        "structuredContent"
+    ]
+    create = "garmin_create_workout_template"
+    result = await call(
+        create,
+        {"request_id": str(uuid4()), "workout_spec": guide["create_workout_spec"]},
+        writer,
+    )
+    ref = result.json()["result"]["structuredContent"]
+    revised = await call(
+        "garmin_edit_workout_template",
+        {**ref, "request_id": str(uuid4()), "workout_spec": guide["edit_workout_spec"]},
+        writer,
+    )
+    assert revised.json()["result"]["structuredContent"] == ref
+    current = await call("garmin_get_workout_template", ref, reader)
+    leg = current.json()["result"]["structuredContent"]["workoutSegments"][0]
+    assert leg["workoutSteps"][1]["workoutSteps"][0]["weightValue"] == 10
+    plan = await call("garmin_get_strength_prescription", ref, reader)
+    first = plan.json()["result"]["structuredContent"]["result"]
+    assert first["latest_version"] == 2
+    assert first["version"] == 1
+    assert first["prescription"]["strength_steps"][2]["weight"] == 9.0718474
+    invalid = await call(
+        create,
+        {
+            "request_id": str(uuid4()),
+            "workout_spec": {
+                "name": "fixture",
+                "sport": "Strength",
+                "duration_seconds": 60,
+                "steps": [{"exercise": "synthetic-secret-marker", "reps": 5}],
+            },
+        },
+        writer,
+    )
+    assert invalid.json()["result"]["isError"]
+    assert "synthetic-secret-marker" not in invalid.text
+    assert "garmin_search_strength_exercises" in invalid.text
+    for fields, expected in invalid_workout_units():
+        spec = {"name": "Test", "duration_seconds": 5, **fields}
+        response = await call(
+            create, {"request_id": str(uuid4()), "workout_spec": spec}, writer
+        )
+        assert response.json()["result"]["isError"]
+        assert expected in response.text
 
 
 @pytest.mark.asyncio

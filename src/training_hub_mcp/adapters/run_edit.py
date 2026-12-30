@@ -1,7 +1,6 @@
 """Apply coach edits to a copy of the complete Garmin workout."""
 
 import re
-from collections.abc import Iterator
 from copy import deepcopy
 from itertools import count
 from typing import Annotated, Literal, Self
@@ -16,13 +15,15 @@ from pydantic import (
     model_validator,
 )
 
-from training_hub_mcp.adapters.benchmarks import BenchmarkLoad, check_benchmarks
+from training_hub_mcp.adapters.benchmarks import BenchmarkLoad
 from training_hub_mcp.adapters.garmin import GarminWrites
 from training_hub_mcp.adapters.run_template import (
     CreateWorkoutSpec,
     CriticalPowerTarget,
     Duration,
+    HeartRateEnd,
     Input,
+    LoadValue,
     Name,
     Pool,
     PositiveNumber,
@@ -30,19 +31,35 @@ from training_hub_mcp.adapters.run_template import (
     RunRepeat,
     RunStep,
     SportCatalog,
+    StepKind,
     Stroke,
+    Weight,
     WorkoutLeg,
     ZoneTarget,
-    step_benchmark_keys,
+    load_note,
+)
+from training_hub_mcp.adapters.strength_workout import (
+    Document as Document,
+)
+from training_hub_mcp.adapters.strength_workout import (
+    key as key,
+)
+from training_hub_mcp.adapters.strength_workout import (
+    records as records,
+)
+from training_hub_mcp.adapters.strength_workout import (
+    snapshot,
+    validate_strength,
+    verify_prescription,
+)
+from training_hub_mcp.adapters.strength_workout import (
+    walk as walk,
 )
 
-type Document = dict[str, JsonValue]
 _DOCUMENT = TypeAdapter(Document)
 _NO_TARGET = "no.target"
+_LOAD_MARKER = "[Training Hub load] "
 type Target = RangeTarget | ZoneTarget | CriticalPowerTarget
-type StepKind = Literal[
-    "warmup", "interval", "recovery", "rest", "cooldown", "other", "main"
-]
 
 
 class StepEdit(Input):
@@ -55,10 +72,17 @@ class StepEdit(Input):
     seconds: Duration | None = None
     meters: PositiveNumber | None = None
     calories: PositiveInt | None = None
-    reps: PositiveInt | None = None
+    reps: Annotated[int, Field(strict=True, gt=0)] | None = None
+    heart_rate_bpm: HeartRateEnd | None = None
     stroke: Stroke | None = None
-    exercise: Name | None = None
-    weight_kg: PositiveNumber | None = None
+    exercise: Name | None = Field(
+        None, description="Exact name or native ID with category. Null clears exercise."
+    )
+    category: Name | None = None
+    weight: Weight | None = Field(
+        None, description="Replace any load or pass null to clear all load modes."
+    )
+    weight_kg: LoadValue | None = None
     benchmark_load: BenchmarkLoad | None = None
     lap_button: Literal[True] | None = None
     target: Target | None = None
@@ -75,7 +99,7 @@ class StepEdit(Input):
     def changes_ending(self) -> bool:
         return bool(
             self.model_fields_set
-            & {"seconds", "meters", "calories", "reps", "lap_button"}
+            & {"seconds", "meters", "calories", "reps", "lap_button", "heart_rate_bpm"}
         )
 
     @model_validator(mode="after")
@@ -90,6 +114,7 @@ class StepEdit(Input):
                 "target",
                 "secondary_target",
                 "weight_kg",
+                "weight",
                 "benchmark_load",
                 "exercise",
                 "stroke",
@@ -104,7 +129,7 @@ class RepeatEdit(Input):
     """Change an existing repeat group by its Garmin stepOrder."""
 
     step_order: NonNegativeInt
-    repetitions: PositiveInt | None = None
+    repetitions: Annotated[int, Field(strict=True, gt=0)] | None = None
     skip_last_rest: bool | None = None
 
     @model_validator(mode="after")
@@ -128,17 +153,20 @@ class WorkoutEditSpec(Input):
     pool: Pool | None = None
     transitions: bool | None = None
     segment_order: PositiveInt | None = None
-    step_edits: Annotated[list[StepEdit | RepeatEdit], Field(min_length=1)] | None = (
-        None
+    step_edits: list[StepEdit | RepeatEdit] | None = Field(
+        default=None,
+        min_length=1,
+        description="Patch by stepOrder, including repeat children.",
+        examples=[
+            [
+                {
+                    "step_order": 2,
+                    "reps": 8,
+                    "weight": {"mode": "manual", "unit": "kg", "value": 10},
+                }
+            ]
+        ],
     )
-
-    def benchmark_keys(self) -> Iterator[str]:
-        yield from step_benchmark_keys(self.steps or [])
-        for leg in self.segments or []:
-            yield from step_benchmark_keys(leg.steps)
-        for edit in self.step_edits or []:
-            if isinstance(edit, StepEdit) and edit.benchmark_load:
-                yield edit.benchmark_load.benchmark_key
 
     @model_validator(mode="after")
     def validate_edit(self) -> Self:
@@ -162,28 +190,6 @@ class WorkoutEditSpec(Input):
 
 
 RunEditSpec = WorkoutEditSpec
-
-
-def records(value: JsonValue | None) -> list[Document]:
-    if (
-        not isinstance(value, list)
-        or not value
-        or not all(isinstance(v, dict) for v in value)
-    ):
-        raise ToolError("unsupported_workout_structure")
-    return [v for v in value if isinstance(v, dict)]
-
-
-def key(node: Document, field: str, attribute: str) -> JsonValue:
-    obj = node.get(field)
-    return obj.get(attribute) if isinstance(obj, dict) else None
-
-
-def walk(steps: list[Document]) -> Iterator[Document]:
-    for step in steps:
-        yield step
-        if step.get("type") == "RepeatGroupDTO":
-            yield from walk(records(step.get("workoutSteps")))
 
 
 def seconds(step: Document) -> float | None:
@@ -283,6 +289,29 @@ def change_notes(
                 assign(node, "description", "\n".join([*notes, target.note()]))
 
 
+def _change_load(node: Document, source: Document, edit: StepEdit) -> None:
+    # Garmin may add a display weight to a linked load. Preserve it on readback.
+    if edit.benchmark_load and all(
+        node.get(k) == source.get(k) for k in ("benchmarkKey", "benchmarkPercentage")
+    ):
+        return
+    if any(node.get(k) != source.get(k) for k in ("weightValue", "benchmarkKey")):
+        assign(node, "weightDisplayUnit", None)
+    for attr in ("benchmarkKey", "benchmarkPercentage", "weightValue"):
+        assign(node, attr, source.get(attr))
+    enum(node, source, "weightUnit", "unitKey")
+
+
+def _change_load_note(node: Document, note: str | None) -> None:
+    lines = str(node.get("description") or "").splitlines()
+    kept = [line for line in lines if not line.startswith(_LOAD_MARKER)]
+    if not note and kept == lines:
+        return
+    if note:
+        kept.append(note)
+    assign(node, "description", "\n".join(kept) or None)
+
+
 def change_step(node: Document, edit: StepEdit) -> None:
     if node.get("type") != "ExecutableStepDTO":
         raise ToolError("expected_executable_step")
@@ -292,34 +321,28 @@ def change_step(node: Document, edit: StepEdit) -> None:
     if edit.kind:
         enum(node, source, "stepType", "stepTypeKey")
     if edit.changes_ending:
-        enum(node, source, "endCondition", "conditionTypeKey")
+        if key(node, "endCondition", "endConditionZone") is not None:
+            assign(node, "endCondition", source.get("endCondition"))
+        else:
+            enum(node, source, "endCondition", "conditionTypeKey")
         assign(node, "endConditionValue", source.get("endConditionValue"))
     if "stroke" in edit.model_fields_set:
         enum(node, source, "strokeType", "strokeTypeKey")
-    for field, keys in (
-        ("exercise", ("category", "exerciseName")),
-        ("weight_kg", ("weightValue",)),
-    ):
-        if field in edit.model_fields_set:
-            for attr in keys:
-                assign(node, attr, source.get(attr))
-    if "benchmark_load" in edit.model_fields_set or edit.weight_kg is not None:
-        changed_link = any(
-            node.get(k) != source.get(k)
-            for k in ("benchmarkKey", "benchmarkPercentage")
-        )
-        if changed_link:
-            # Garmin may add a calculated display weight when reading a linked
-            # load. Discard it only when replacing or clearing the native link.
-            if edit.weight_kg is None:
-                for attr in ("weightValue", "weightUnit"):
-                    assign(node, attr, None)
-            assign(node, "weightDisplayUnit", None)
-        for field in ("benchmarkKey", "benchmarkPercentage"):
-            assign(node, field, source.get(field))
-    if "weight_kg" in edit.model_fields_set:
-        enum(node, source, "weightUnit", "unitKey")
+    if "exercise" in edit.model_fields_set:
+        for attr in ("category", "exerciseName"):
+            assign(node, attr, source.get(attr))
+    changing_load = bool(
+        edit.model_fields_set & {"weight", "weight_kg", "benchmark_load"}
+    )
+    if changing_load:
+        _change_load(node, source, edit)
+        note = load_note(edit.weight)
+    else:
+        previous = str(node.get("description") or "").splitlines()
+        note = next((line for line in previous if line.startswith(_LOAD_MARKER)), None)
     change_targets(node, source, edit)
+    if changing_load or "description" in edit.model_fields_set:
+        _change_load_note(node, note)
 
 
 def change_repeat(node: Document, edit: RepeatEdit) -> None:
@@ -372,10 +395,13 @@ def structure(step: Document) -> list[JsonValue]:
         "benchmarkKey",
         "benchmarkPercentage",
     ]
-    result = [step.get(k) for k in fields]
+    result = [
+        None if k == "weightValue" and step.get("benchmarkKey") else step.get(k)
+        for k in fields
+    ]
     result.extend(
         [
-            key(step, "weightUnit", "unitKey"),
+            None if step.get("benchmarkKey") else key(step, "weightUnit", "unitKey"),
             key(step, "strokeType", "strokeTypeKey"),
             key(step, "stepType", "stepTypeKey"),
             key(step, "endCondition", "conditionTypeKey"),
@@ -494,23 +520,7 @@ def replace_legs(doc: Document, client: GarminWrites, spec: WorkoutEditSpec) -> 
         doc.pop("poolLengthUnit", None)
 
 
-def read_edit(
-    client: GarminWrites, workout_id: int, spec: RunEditSpec
-) -> tuple[str, str | None]:
-    """Return the name and a complete PUT body when an edit is needed."""
-    check_benchmarks(client, spec.benchmark_keys())
-    original = _DOCUMENT.validate_python(client.get_workout_by_id(workout_id))
-    if original.get("workoutId") != workout_id:
-        raise ToolError("calendar_conflict")
-    if not isinstance(key(original, "sportType", "sportTypeKey"), str):
-        raise ToolError("unsupported_workout_structure")
-    doc = deepcopy(original)
-    name = spec.name or doc.get("workoutName")
-    if not isinstance(name, str):
-        raise ToolError("unsupported_workout_structure")
-    assign(doc, "workoutName", name)
-    if "description" in spec.model_fields_set:
-        assign(doc, "description", spec.description)
+def _edit_structure(doc: Document, client: GarminWrites, spec: RunEditSpec) -> None:
     if spec.transitions is not None:
         if key(doc, "sportType", "sportTypeKey") != "multi_sport":
             raise ToolError("transitions_require_multisport")
@@ -528,4 +538,36 @@ def read_edit(
             doc["poolLengthUnit"] = dict(spec.pool.unit_info())
     if not spec.segments and (spec.steps or spec.step_edits or spec.duration_seconds):
         update_structure(doc, spec)
-    return name, _DOCUMENT.dump_json(doc).decode() if doc != original else None
+    if spec.steps or spec.segments or spec.step_edits:
+        validate_strength(client, doc)
+
+
+def read_edit(
+    client: GarminWrites,
+    workout_id: int,
+    spec: RunEditSpec,
+    expected: str | None = None,
+) -> tuple[str, str | None, str | None]:
+    """Return the name and a complete PUT body when an edit is needed."""
+
+    original = _DOCUMENT.validate_python(client.get_workout_by_id(workout_id))
+    if original.get("workoutId") != workout_id:
+        raise ToolError("calendar_conflict")
+    if not isinstance(key(original, "sportType", "sportTypeKey"), str):
+        raise ToolError("unsupported_workout_structure")
+    if expected:
+        verify_prescription(expected, original, workout_id)
+    doc = deepcopy(original)
+    name = spec.name or doc.get("workoutName")
+    if not isinstance(name, str):
+        raise ToolError("unsupported_workout_structure")
+    assign(doc, "workoutName", name)
+    if "description" in spec.model_fields_set:
+        assign(doc, "description", spec.description)
+    _edit_structure(doc, client, spec)
+    plan = snapshot(doc)
+    return (
+        name,
+        _DOCUMENT.dump_json(doc).decode() if doc != original else None,
+        plan.model_dump_json() if plan else None,
+    )

@@ -27,6 +27,7 @@ from training_hub_mcp.models import (
     ScheduledWorkout,
     Sleep,
     WorkoutDocument,
+    WorkoutLink,
 )
 
 
@@ -40,6 +41,7 @@ class GarminReads(Protocol):
     ) -> object: ...
     def get_activity(self, activity_id: str, /) -> object: ...
     def get_activity_exercise_sets(self, activity_id: str, /) -> object: ...
+    def get_activity_workouts(self, activity_id: str, /) -> object: ...
     def get_weight_snapshot(self, start: str, end: str, /) -> object: ...
 
 
@@ -90,6 +92,27 @@ def read_calendar(
 ) -> list[ScheduledWorkout]:
     return TypeAdapter(list[ScheduledWorkout]).validate_python(
         client.get_scheduled_workouts_by_period(start.isoformat(), end.isoformat())
+    )
+
+
+def read_strength_details(client: GarminReads, details: ActivityDetails) -> None:
+    activity_id = details.activity.activity_id
+    key = str(activity_id)
+    try:
+        response = client.get_activity_exercise_sets(key)
+    except GarminConnectNotFoundError:
+        response = None
+    sets = ExerciseSets.model_validate(response if response is not None else {})
+    if sets.activity_id not in (None, activity_id):
+        raise ToolError("exercise_set_activity_id_mismatch")
+    details.exercise_sets_available = sets.sets is not None
+    details.exercise_sets = sets.sets or []
+    try:
+        links = client.get_activity_workouts(key)
+    except GarminConnectNotFoundError:
+        links = None
+    details.linked_workouts = TypeAdapter(list[WorkoutLink] | None).validate_python(
+        links
     )
 
 
@@ -194,13 +217,18 @@ class GarminAdapter:
     async def details(self, activity_id: int) -> ActivityDetails:
         def read(client: GarminReads) -> ActivityDetails:
             key = str(activity_id)
-            activity = Activity.model_validate(client.get_activity(key))
-            sets = (
-                ExerciseSets.model_validate(client.get_activity_exercise_sets(key)).sets
-                if activity.sport == "strength_training"
-                else []
+            raw = client.get_activity(key)
+            activity = Activity.model_validate(raw)
+            if activity.activity_id != activity_id:
+                raise ToolError("activity_id_mismatch")
+            details = ActivityDetails(
+                activity=activity,
+                exercise_sets=[],
+                associated_workout_id=WorkoutLink.model_validate(raw).workout_id,
             )
-            return ActivityDetails(activity=activity, exercise_sets=sets)
+            if activity.sport == "strength_training":
+                read_strength_details(client, details)
+            return details
 
         return await self.call(read)
 

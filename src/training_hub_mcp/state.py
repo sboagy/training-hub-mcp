@@ -12,6 +12,8 @@ from uuid import UUID
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel
 
+from training_hub_mcp.adapters.strength_workout import Prescription, PrescriptionVersion
+
 _BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
 
 
@@ -21,6 +23,11 @@ class Reservation:
     day: date
     fresh: bool
     version: int
+
+
+@dataclass(frozen=True)
+class PendingUploadCheck:
+    workout_id: int
 
 
 @dataclass(frozen=True)
@@ -169,6 +176,92 @@ class CalendarState:
             db.execute("""CREATE TABLE IF NOT EXISTS event_create (
                 request_id TEXT PRIMARY KEY, intent TEXT NOT NULL, event_id INTEGER
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS strength_prescription_v1 (
+                workout_id INTEGER NOT NULL, version INTEGER NOT NULL,
+                request_id TEXT NOT NULL, operation TEXT NOT NULL,
+                recorded_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                source_workout_id INTEGER, source_version INTEGER,
+                verified INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL,
+                PRIMARY KEY(workout_id, version)
+            )""")
+
+    @staticmethod
+    def _record_plan(
+        db: sqlite3.Connection,
+        request: UUID,
+        wid: int,
+        operation: str,
+        payload: str | None,
+        source: int | None = None,
+    ) -> None:
+        if payload is not None:
+            db.execute(
+                """INSERT INTO strength_prescription_v1
+                (workout_id,version,request_id,operation,payload,source_workout_id,source_version)
+                VALUES (?,(SELECT coalesce(max(version),0)+1
+                           FROM strength_prescription_v1
+                           WHERE workout_id=?),?,?,?,?,(SELECT max(version) FROM
+                           strength_prescription_v1 WHERE workout_id=?))""",
+                (wid, wid, str(request), operation, payload, source, source),
+            )
+
+    def pending_plan(self, request: UUID, wid: int) -> str | None:
+        with self.transaction() as db:
+            row = db.execute(
+                """SELECT payload FROM strength_prescription_v1
+                WHERE request_id=? AND workout_id=? AND verified=0""",
+                (str(request), wid),
+            ).fetchone()
+            return str(row["payload"]) if row else None
+
+    def confirm_upload(self, request: UUID, wid: int, *, schedule: bool) -> None:
+        with self.transaction() as db:
+            if schedule:
+                # Only one verifier may proceed to the non-idempotent Garmin call.
+                self._finish_upload_check(db, request, wid, "creating")
+            db.execute(
+                """UPDATE strength_prescription_v1 SET verified=1
+                WHERE request_id=? AND workout_id=? AND operation='create'""",
+                (str(request), wid),
+            )
+
+    @staticmethod
+    def _finish_upload_check(
+        db: sqlite3.Connection,
+        request: UUID,
+        wid: int,
+        status: Literal["creating", "cancelled"],
+    ) -> None:
+        changed = db.execute(
+            """UPDATE occurrence SET status=?
+               WHERE request_id=? AND workout_id=? AND status='checking_upload'""",
+            (status, str(request), wid),
+        ).rowcount
+        if changed != 1:
+            raise ToolError("occurrence_unavailable")
+
+    def reject_upload(self, request: UUID, wid: int) -> None:
+        with self.transaction() as db:
+            self._finish_upload_check(db, request, wid, "cancelled")
+
+    def prescription(self, wid: int, version: int | None) -> PrescriptionVersion | None:
+        with self.transaction() as db:
+            row = db.execute(
+                """SELECT *, (SELECT max(version)
+                FROM strength_prescription_v1 WHERE workout_id=?) AS latest_version
+                FROM strength_prescription_v1 WHERE workout_id=?
+                AND version=coalesce(?,1)
+                """,
+                (wid, wid, version),
+            ).fetchone()
+            if row is None:
+                return None
+            return PrescriptionVersion.model_validate(
+                {
+                    **dict(row),
+                    "prescription": Prescription.model_validate_json(row["payload"]),
+                }
+            )
 
     def reserve_event(self, request: UUID, intent: str) -> int | None:
         with self.transaction() as db:
@@ -477,16 +570,19 @@ class CalendarState:
                 raise ToolError("calendar_outcome_unconfirmed")
             return int(row["workout_id"])
 
-    def finish_template(self, request: UUID, workout_id: int) -> None:
+    def finish_template(
+        self, request: UUID, workout_id: int, plan: str | None = None
+    ) -> None:
         with self.transaction() as db:
             db.execute(
                 "UPDATE template_create_v1 SET workout_id=? WHERE request_id=?",
                 (workout_id, str(request)),
             )
+            self._record_plan(db, request, workout_id, "create", plan)
 
     def begin_create(
         self, request: UUID, intent: str, day: date
-    ) -> CreatedSchedule | None:
+    ) -> CreatedSchedule | PendingUploadCheck | None:
         with self.transaction() as db:
             inserted = db.execute(
                 """INSERT INTO occurrence(request_id, intent, day, status)
@@ -500,6 +596,8 @@ class CalendarState:
             ).fetchone()
             if row["intent"] != intent:
                 raise ToolError("request_id_conflict")
+            if row["status"] == "checking_upload":
+                return PendingUploadCheck(int(row["workout_id"]))
             if row["status"] not in ("verifying", "pending_garmin"):
                 raise ToolError("occurrence_unavailable")
             return CreatedSchedule(
@@ -508,12 +606,13 @@ class CalendarState:
                 row["status"] == "verifying",
             )
 
-    def uploaded(self, request: UUID, workout_id: int) -> None:
+    def uploaded(self, request: UUID, workout_id: int, plan: str | None = None) -> None:
         with self.transaction() as db:
             db.execute(
-                "UPDATE occurrence SET workout_id=? WHERE request_id=?",
-                (workout_id, str(request)),
+                "UPDATE occurrence SET workout_id=?, status=? WHERE request_id=?",
+                (workout_id, "checking_upload" if plan else "creating", str(request)),
             )
+            self._record_plan(db, request, workout_id, "create", plan)
 
     def scheduled(self, request: UUID, schedule_id: int) -> None:
         with self.transaction() as db:
@@ -721,6 +820,7 @@ class CalendarState:
         *,
         workout_id: int | None = None,
         schedule_id: int | None = None,
+        plan: str | None = None,
     ) -> None:
         with self.transaction() as db:
             row = db.execute(
@@ -731,6 +831,25 @@ class CalendarState:
             ).fetchone()
             if row is None:
                 raise ToolError("occurrence_unavailable")
+            if plan:
+                source = row["original_workout"] if stage == "copying" else None
+                self._record_plan(
+                    db,
+                    request,
+                    row["workout_id"],
+                    "date_copy" if source else "edit",
+                    plan,
+                    source,
+                )
+            if stage in ("updating", "ready_to_update") and next_stage in (
+                "done",
+                "ready_to_schedule",
+            ):
+                db.execute(
+                    """UPDATE strength_prescription_v1 SET verified=1
+                    WHERE request_id=? AND workout_id=? AND operation!='create'""",
+                    (str(request), row["workout_id"]),
+                )
             if next_stage == "done" and row["original_schedule"] == 0:
                 db.execute(
                     """UPDATE occurrence SET version=version+1 WHERE workout_id=?

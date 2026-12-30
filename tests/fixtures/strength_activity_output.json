@@ -1,0 +1,60 @@
+{
+  "activity": {
+    "activity_id": 1,
+    "sport": "strength_training",
+    "start_local": null,
+    "duration_seconds": null,
+    "distance_m": null,
+    "average_hr_bpm": null
+  },
+  "exercise_sets": [
+    {
+      "set_index": 0,
+      "message_index": 4,
+      "kind": "ACTIVE",
+      "repetitions": 7,
+      "duration_seconds": 32.409,
+      "start_time": "2026-08-08T10:41:26.0",
+      "weight_g": 20411.65665,
+      "weight_display_unit": "pound",
+      "bodyweight": null,
+      "exercises": [
+        {
+          "category": "BENCH_PRESS",
+          "exercise": "DUMBBELL_BENCH_PRESS",
+          "probability": 87.0,
+          "user_corrected": null,
+          "name": "Dumbbell Bench Press"
+        }
+      ],
+      "user_corrected": null,
+      "workout_step_index": 2,
+      "weight_kg": 20.41165665,
+      "rest_seconds": null
+    },
+    {
+      "set_index": 1,
+      "message_index": null,
+      "kind": "REST",
+      "repetitions": null,
+      "duration_seconds": 40.0,
+      "start_time": null,
+      "weight_g": null,
+      "weight_display_unit": null,
+      "bodyweight": null,
+      "exercises": null,
+      "user_corrected": null,
+      "workout_step_index": null,
+      "weight_kg": null,
+      "rest_seconds": 40.0
+    }
+  ],
+  "exercise_sets_available": true,
+  "associated_workout_id": 42,
+  "linked_workouts": [
+    {
+      "workout_id": 42,
+      "name": "Full body"
+    }
+  ]
+}

@@ -32,6 +32,7 @@ from training_hub_mcp.adapters.events import (
 from training_hub_mcp.adapters.garmin import GarminAdapter
 from training_hub_mcp.adapters.run_edit import WorkoutEditSpec
 from training_hub_mcp.adapters.run_template import CreateWorkoutSpec
+from training_hub_mcp.adapters.strength_workout import PrescriptionVersion
 from training_hub_mcp.adapters.workout_edit import (
     EditResult,
     EditScope,
@@ -54,6 +55,21 @@ def register_calendar(
     write = require_scopes(WRITE_SCOPE)
     edits = ScheduledRunEditor(editor)
     benchmarks = require_scopes(BENCHMARK_SCOPE)
+
+    @server.tool(annotations=READ_ONLY)
+    async def garmin_get_strength_prescription(
+        workout_id: PositiveInt,
+        version: PositiveInt | None = None,
+    ) -> PrescriptionVersion | None:
+        """Read a Training Hub prescription. Defaults to the first recorded version.
+        Use latest_version to request later revisions. Follow source_workout_id
+        for a date copy. Unverified means intent only. Null means no snapshot.
+        Use garmin_get_workout_template for Garmin's current plan and
+        garmin_get_activity_details for actual sets. Never infer who made edits.
+        """
+        return await anyio.to_thread.run_sync(
+            editor.state.prescription, workout_id, version
+        )
 
     @server.tool(auth=write, annotations=ToolAnnotations(destructive_hint=False))
     async def garmin_create_calendar_event(
@@ -119,7 +135,8 @@ def register_calendar(
         workout_spec: CreateWorkoutSpec, request_id: UUID
     ) -> TemplateRef:
         """Save a reusable structured Garmin workout without scheduling it. Reuse the
-        request ID on retry.
+        request ID on retry. For strength_training use garmin_get_workout_step_schema
+        and garmin_search_strength_exercises for category, exercise, reps and weight.
         """
         return await adapter.call(
             lambda c: editor.create_template(c, request_id, workout_spec)
@@ -130,6 +147,8 @@ def register_calendar(
         date_ymd: date, workout_spec: CreateWorkoutSpec, request_id: UUID
     ) -> ScheduledWorkout:
         """Save and schedule a Garmin workout with notes, steps, repeats and targets.
+        For strength_training use garmin_get_workout_step_schema and
+        garmin_search_strength_exercises for category, exercise, reps and weight.
         Reuse the request ID on retry.
         """
         return await adapter.call(
@@ -170,6 +189,7 @@ def register_calendar(
         workout_id: PositiveInt, workout_spec: WorkoutEditSpec, request_id: UUID
     ) -> TemplateRef:
         """Edit a saved workout template in place, including unscheduled templates.
+        See garmin_get_workout_step_schema for strength_training step_edits.
         This changes ALL dates using it. Use only for an explicit library-wide edit.
         Use segment_order for one leg or segments to replace all Multisport legs.
         Read the template first for stepOrder values. For one date use
@@ -188,6 +208,7 @@ def register_calendar(
         apply_to: EditScope = "preview",
     ) -> EditResult:
         """Edit a tracked structured workout. Read its template for stepOrder values.
+        See garmin_get_workout_step_schema for strength_training step_edits.
         Use step_edits for individual steps and steps for a full replacement.
 
         For one date, offer a separate copy and wait for the athlete's permission

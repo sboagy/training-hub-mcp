@@ -174,13 +174,13 @@ class ScheduledRunEditor:
         match edit.stage:
             case "ready_to_copy":
                 self.check_entry(client, original, edit.original_workout, day)
-                name, _ = read_edit(client, wid, spec)
+                name, _, plan = read_edit(client, wid, spec)
                 self.state.advance_edit(request, edit.stage, "copying")
                 copied = Uploaded.model_validate(client.copy_workout(wid, name)).id
                 if copied == wid:
                     raise ToolError("calendar_conflict")
                 self.state.advance_edit(
-                    request, "copying", "ready_to_update", workout_id=copied
+                    request, "copying", "ready_to_update", workout_id=copied, plan=plan
                 )
             case "ready_to_update" | "updating":
                 self.check_entry(client, original, edit.original_workout, day)
@@ -212,13 +212,20 @@ class ScheduledRunEditor:
         copy: bool,
     ) -> None:
         wid = edit.workout_id
-        _, payload = read_edit(client, wid, spec)
+        pending = self.state.pending_plan(request, wid)
+        _, payload, plan = read_edit(
+            client, wid, spec, pending if edit.stage == "updating" else None
+        )
+        if pending and plan != pending:
+            raise ToolError("strength_copy_mismatch_check_source_and_copy")
         if payload is None:
             self.state.advance_edit(
                 request, edit.stage, "ready_to_schedule" if copy else "done"
             )
         elif edit.stage == "ready_to_update":
-            self.state.advance_edit(request, edit.stage, "updating")
+            self.state.advance_edit(
+                request, edit.stage, "updating", plan=None if copy else plan
+            )
             client.update_workout(wid, payload)
         else:
             raise ToolError("calendar_outcome_unconfirmed")
@@ -233,7 +240,7 @@ class ScheduledRunEditor:
         spec: RunEditSpec,
     ) -> None:
         self.check_entry(client, edit.schedule_id, edit.workout_id, day)
-        _, outstanding = read_edit(client, edit.workout_id, spec)
+        _, outstanding, _ = read_edit(client, edit.workout_id, spec)
         if outstanding is not None:
             raise ToolError("calendar_conflict")
         try:

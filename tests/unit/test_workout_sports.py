@@ -59,7 +59,9 @@ def test_library_and_calendar_crud(label: str, native: str, tmp_path: Path) -> N
     workout = CreateWorkoutSpec.model_validate(payload)
     entry = editor.schedule(provider, uuid4(), DAY, workout)
     sid, wid = entry.schedule_id, entry.workout_id
-    assert sid and wid and entry.sport == native
+    assert sid
+    assert wid
+    assert entry.sport == native
     assert key(provider.get_workout_by_id(wid), "sportType", "sportTypeKey") == native
     changes = WorkoutEditSpec(name="Revised")
     ScheduledRunEditor(editor).library(provider, uuid4(), wid, changes)
@@ -95,7 +97,8 @@ def test_full_leg_edit_and_pool_swim(tmp_path: Path) -> None:
     )
     ScheduledRunEditor(calendar).library(provider, uuid4(), wid, edit)
     doc = provider.get_workout_by_id(wid)
-    assert doc["poolLength"] == 25 and key(doc, "poolLengthUnit", "unitKey") == "yard"
+    assert doc["poolLength"] == 25
+    assert key(doc, "poolLengthUnit", "unitKey") == "yard"
     assert doc["isSessionTransitionEnabled"] is True
     segments = records(doc["workoutSegments"])
     assert [key(s, "sportType", "sportTypeKey") for s in segments] == [
@@ -140,13 +143,22 @@ def test_benchmark_list_and_linked_load(tmp_path: Path) -> None:
     class ExtraBenchmark(SyntheticGarmin):
         def get_strength_benchmarks(self) -> object:
             return [
-                {"benchmarkKey": f"FIXTURE_{n}", "benchmarkCategoryKey": "CURL"}
+                {
+                    "benchmarkKey": f"FIXTURE_{n}",
+                    "benchmarkCategoryKey": "CURL",
+                    "oneRepMax": 25 if n == 19 else None,
+                    "linkedBenchmarkExercises": [
+                        {"categoryKey": "CURL", "exerciseKey": "BARBELL_BICEPS_CURL"}
+                    ],
+                }
                 for n in range(20)
             ]
 
     provider = ExtraBenchmark()
     refs = read_benchmarks(provider)
-    assert len(refs) == 20 and refs[-1].oneRepMax is None
+    assert len(refs) == 20
+    assert refs[0].oneRepMax is None
+    assert refs[-1].oneRepMax == 25
     load = {"benchmark_key": "FIXTURE_19", "percentage": 75}
     calendar = CalendarEditor(CalendarState(tmp_path / "state.sqlite"))
     workout = CreateWorkoutSpec.model_validate(
@@ -175,10 +187,10 @@ def test_benchmark_list_and_linked_load(tmp_path: Path) -> None:
         return dict(records(records(segment["workoutSteps"])[0]["workoutSteps"])[0])
 
     step = stored_step()
-    assert step["benchmarkKey"] == "FIXTURE_19" and step["benchmarkPercentage"] == 75
-    assert (
-        step["exerciseName"] == "BARBELL_BICEPS_CURL" and step["endConditionValue"] == 8
-    )
+    assert step["benchmarkKey"] == "FIXTURE_19"
+    assert step["benchmarkPercentage"] == 75
+    assert step["exerciseName"] == "BARBELL_BICEPS_CURL"
+    assert step["endConditionValue"] == 8
     assert step.get("weightValue") is None
     editor = ScheduledRunEditor(calendar)
     editor.library(
@@ -225,7 +237,8 @@ def test_set_update_and_clear_benchmark_preserve_other_links() -> None:
     key = "BARBELL_ROW"
     value = BenchmarkValue(weight=60, reps=3, unit="kilogram")
     initial = set_benchmark(provider, key, value)
-    assert initial.id and initial.oneRepMax == 63.5
+    assert initial.id
+    assert initial.oneRepMax == 63.5
     assert set_benchmark(provider, key, value) == initial
     links = [
         {"exerciseKey": "BARBELL_ROW", "categoryKey": "ROW"},
@@ -233,8 +246,10 @@ def test_set_update_and_clear_benchmark_preserve_other_links() -> None:
     ]
     provider.benchmarks[1]["linkedBenchmarkExercises"] = [dict(link) for link in links]
     changed = set_benchmark(provider, key, BenchmarkValue(weight=125, unit="pound"))
-    assert changed.id == initial.id and changed.linkedBenchmarkExercises == links
-    assert changed.oneRepMax == 125 and changed.weightUnit == {"unitKey": "pound"}
+    assert changed.id == initial.id
+    assert changed.linkedBenchmarkExercises == links
+    assert changed.oneRepMax == 125
+    assert changed.weightUnit == {"unitKey": "pound"}
     assert clear_benchmark(provider, key).oneRepMax is None
     assert clear_benchmark(provider, key).id is None
     assert read_benchmarks(provider)[0] == other

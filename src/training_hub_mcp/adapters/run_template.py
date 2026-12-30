@@ -1,11 +1,11 @@
 """Coach-facing workout templates and their Garmin Connect representation."""
 
 from collections.abc import Iterator
+from decimal import Decimal
 from itertools import count
 from typing import Annotated, Literal, Self
 
 from fastmcp.exceptions import ToolError
-from garminconnect import exercises
 from garminconnect.workout import (
     WEIGHT_UNIT_KILOGRAM,
     BaseWorkout,
@@ -36,6 +36,7 @@ from pydantic import (
 )
 
 from training_hub_mcp.adapters.benchmarks import BenchmarkLoad
+from training_hub_mcp.strength import resolve
 
 
 class Input(BaseModel):
@@ -44,6 +45,7 @@ class Input(BaseModel):
 
 type Name = Annotated[str, Field(min_length=1, max_length=100, pattern=r"\S")]
 type PositiveNumber = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+type LoadValue = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
 type Duration = Annotated[int, Field(ge=1, le=86400)]
 
 
@@ -196,23 +198,85 @@ class ZoneTarget(Input):
         return cls(zone_number=self.zone)
 
 
-class RunStep(Input):
-    """End on time, distance, calories, repetitions or a lap-button press."""
+class ManualWeight(Input):
+    """One load as entered. State per-hand or total in description if relevant."""
 
-    kind: Literal[
-        "warmup", "interval", "recovery", "rest", "cooldown", "other", "main"
-    ] = "interval"
+    mode: Literal["manual"]
+    value: LoadValue
+    unit: Literal["kg", "lb"]
+
+    def kilograms(self) -> float:
+        if self.unit == "kg":
+            return self.value
+        return float(Decimal(str(self.value)) * Decimal("0.45359237"))
+
+
+class VerbalWeight(Input):
+    """Stored in the step description without inventing a numeric weight."""
+
+    mode: Literal["verbal"]
+    text: Annotated[
+        str, Field(min_length=1, max_length=160, pattern=r"^[^\r\n]*\S[^\r\n]*$")
+    ]
+
+
+class Bodyweight(Input):
+    """Explicit bodyweight note. No external load is prescribed."""
+
+    mode: Literal["bodyweight"]
+
+
+type Weight = Annotated[
+    ManualWeight | VerbalWeight | Bodyweight, Field(discriminator="mode")
+]
+type StepKind = Literal[
+    "warmup", "exercise", "interval", "recovery", "rest", "cooldown", "other", "main"
+]
+type HeartRateEnd = Annotated[
+    int,
+    Field(
+        strict=True,
+        ge=1,
+        le=255,
+        description="End at this heart rate in bpm. Distinct from an intensity target.",
+    ),
+]
+
+
+def load_note(weight: Weight | None) -> str | None:
+    if isinstance(weight, VerbalWeight):
+        return f"[Training Hub load] {weight.text}"
+    if isinstance(weight, Bodyweight):
+        return "[Training Hub load] Bodyweight"
+    return None
+
+
+class RunStep(Input):
+    """Choose one ending. For strength use exercise + category from search.
+    Supply one of weight, weight_kg or benchmark_load. Notes go in description.
+    """
+
+    kind: StepKind = "interval"
     seconds: Duration | None = None
     meters: PositiveNumber | None = None
     calories: PositiveInt | None = None
-    reps: PositiveInt | None = None
+    reps: (
+        Annotated[int, Field(strict=True, gt=0, description="Reps in ONE set.")] | None
+    ) = None
+    heart_rate_bpm: HeartRateEnd | None = None
     stroke: Stroke | None = None
     exercise: Name | None = Field(
-        default=None, description="Exact Garmin exercise catalog name"
+        default=None,
+        description="Native exercise ID with category, or exact Garmin name",
+        examples=["DUMBBELL_BENCH_PRESS"],
     )
-    weight_kg: PositiveNumber | None = Field(
-        default=None, description="Exercise load in kg"
+    category: Name | None = Field(
+        None,
+        description="Garmin category ID paired with exercise",
+        examples=["BENCH_PRESS"],
     )
+    weight: Weight | None = None
+    weight_kg: LoadValue | None = Field(default=None, description="Exercise load in kg")
     benchmark_load: BenchmarkLoad | None = None
     lap_button: bool = False
     target: RangeTarget | ZoneTarget | CriticalPowerTarget | None = None
@@ -224,17 +288,53 @@ class RunStep(Input):
         if (
             sum(
                 v is not None
-                for v in (self.seconds, self.meters, self.calories, self.reps)
+                for v in (
+                    self.seconds,
+                    self.meters,
+                    self.calories,
+                    self.reps,
+                    self.heart_rate_bpm,
+                )
             )
             + self.lap_button
             != 1
         ):
             raise ValueError("Choose exactly one step ending")
-        if self.weight_kg is not None and self.benchmark_load is not None:
-            raise ValueError("Choose a fixed weight or a benchmark percentage")
-        if self.exercise is not None and exercises.resolve(self.exercise) is None:
-            raise ValueError("Unknown Garmin exercise name")
+        if (
+            sum(
+                v is not None
+                for v in (self.weight_kg, self.weight, self.benchmark_load)
+            )
+            > 1
+        ):
+            raise ValueError("Choose one of weight, weight_kg or benchmark_load")
+        if self.category and not self.exercise:
+            raise ValueError("Pair category with exercise")
+        if self.exercise:
+            resolve(self.exercise, self.category)
+        if self.kind == "exercise" and not self.exercise:
+            raise ValueError("An exercise step needs an exercise")
+        if self.kind in ("rest", "recovery") and (
+            self.exercise or self.weight or self.weight_kg or self.benchmark_load
+        ):
+            raise ValueError("Remove exercise and load from recovery steps")
+        if self.description and any(
+            line.startswith("[Training Hub load] ")
+            for line in self.description.splitlines()
+        ):
+            raise ValueError("Use weight for load instructions")
         return self
+
+    def _non_time_ending(self) -> tuple[int, str, float | None]:
+        if self.meters is not None:
+            return ConditionType.DISTANCE, "distance", self.meters
+        if self.reps is not None:
+            return ConditionType.REPS, "reps", float(self.reps)
+        if self.heart_rate_bpm is not None:
+            return ConditionType.HEART_RATE, "heart.rate", float(self.heart_rate_bpm)
+        if self.calories is not None:
+            return ConditionType.CALORIES, "calories", float(self.calories)
+        return ConditionType.LAP_BUTTON, "lap.button", None
 
     def build(self, orders: Iterator[int]) -> ExecutableStep:
         step = create_targeted_interval_step(
@@ -246,6 +346,7 @@ class RunStep(Input):
         step_type = {
             "warmup": StepType.WARMUP,
             "interval": StepType.INTERVAL,
+            "exercise": StepType.INTERVAL,
             "rest": StepType.REST,
             "recovery": StepType.RECOVERY,
             "cooldown": StepType.COOLDOWN,
@@ -254,25 +355,14 @@ class RunStep(Input):
         }[self.kind]
         step.stepType = {
             "stepTypeId": step_type,
-            "stepTypeKey": self.kind,
+            "stepTypeKey": "interval" if self.kind == "exercise" else self.kind,
             "displayOrder": step_type,
         }
         if self.seconds is None:
-            if self.meters is not None:
-                cid, key, value = ConditionType.DISTANCE, "distance", self.meters
-            elif self.reps is not None:
-                cid, key, value = ConditionType.REPS, "reps", float(self.reps)
-            elif self.calories is not None:
-                cid, key, value = (
-                    ConditionType.CALORIES,
-                    "calories",
-                    float(self.calories),
-                )
-            else:
-                cid, key, value = ConditionType.LAP_BUTTON, "lap.button", None
+            cid, key, value = self._non_time_ending()
             step.endCondition = {"conditionTypeId": cid, "conditionTypeKey": key}
             step.endConditionValue = value
-        exercise = exercises.resolve(self.exercise) if self.exercise else None
+        exercise = resolve(self.exercise, self.category) if self.exercise else None
         extra: dict[str, object] = {}
         if exercise:
             extra.update(
@@ -290,11 +380,16 @@ class RunStep(Input):
                 benchmarkKey=self.benchmark_load.benchmark_key,
                 benchmarkPercentage=self.benchmark_load.percentage,
             )
-        if self.weight_kg is not None:
-            extra.update(
-                weightValue=self.weight_kg, weightUnit=dict(WEIGHT_UNIT_KILOGRAM)
-            )
+        kg = (
+            self.weight.kilograms()
+            if isinstance(self.weight, ManualWeight)
+            else self.weight_kg
+        )
+        if kg is not None:
+            extra.update(weightValue=kg, weightUnit=dict(WEIGHT_UNIT_KILOGRAM))
         notes = [self.description] if self.description else []
+        if load := load_note(self.weight):
+            notes.append(load)
         notes.extend(
             t.note()
             for t in (self.target, self.secondary_target)
@@ -307,7 +402,10 @@ class RunStep(Input):
 class RunRepeat(Input):
     """Repeat the ordered steps; optionally skip the last recovery/rest."""
 
-    repetitions: PositiveInt
+    repetitions: Annotated[
+        int,
+        Field(strict=True, gt=0, description="Number of rounds of all child steps."),
+    ]
     steps: list[RunStep] = Field(min_length=1)
     skip_last_rest: bool = False
 
@@ -333,14 +431,6 @@ class RunRepeat(Input):
         return total - (self.steps[-1].seconds or 0) if self.skip_last_rest else total
 
 
-def step_benchmark_keys(steps: list[RunStep | RunRepeat]) -> Iterator[str]:
-    for node in steps:
-        children = node.steps if isinstance(node, RunRepeat) else [node]
-        yield from (
-            s.benchmark_load.benchmark_key for s in children if s.benchmark_load
-        )
-
-
 class WorkoutLeg(Input):
     sport: SportKey
     steps: list[RunStep | RunRepeat] = Field(min_length=1)
@@ -356,9 +446,26 @@ class CreateWorkoutSpec(Input):
     """
 
     name: Name
-    duration_seconds: Duration | None = None
+    duration_seconds: Duration | None = Field(
+        None, description="Required estimate in seconds if any step is not timed."
+    )
     description: str | None = None
-    steps: list[RunStep | RunRepeat] | None = Field(default=None, min_length=1)
+    steps: list[RunStep | RunRepeat] | None = Field(
+        default=None,
+        min_length=1,
+        description="Steps or circuits. See garmin_get_workout_step_schema.",
+        examples=[
+            [
+                {
+                    "exercise": "DUMBBELL_BENCH_PRESS",
+                    "category": "BENCH_PRESS",
+                    "reps": 10,
+                    "weight": {"mode": "manual", "value": 20, "unit": "lb"},
+                },
+                {"kind": "rest", "seconds": 60},
+            ]
+        ],
+    )
 
     sport: SportKey | None = Field(
         default=None,
@@ -375,15 +482,6 @@ class CreateWorkoutSpec(Input):
         min_length=2,
         description="Ordered sport-specific legs of a Multisport workout.",
     )
-
-    def benchmark_keys(self) -> Iterator[str]:
-        groups = (
-            [leg.steps for leg in self.segments]
-            if self.segments
-            else [self.steps or []]
-        )
-        for group in groups:
-            yield from step_benchmark_keys(group)
 
     def duration(self) -> int:
         steps = (
@@ -425,18 +523,10 @@ class CreateWorkoutSpec(Input):
         self.duration()
         return self
 
-    def workout(self, catalog: SportCatalog | None = None) -> BaseWorkout:
-        if catalog is None:
-            catalog = SportCatalog(
-                workoutSportTypes=[
-                    WorkoutSport(sportTypeId=1, sportTypeKey="running", displayOrder=1)
-                ]
-            )
-        sport = "multi_sport" if self.segments else self.sport or "running"
-        top = catalog.resolve(sport)
+    def _build_segments(
+        self, catalog: SportCatalog, sport: str, duration: int, notes: list[str]
+    ) -> list[WorkoutSegment]:
         orders = count(1)
-        duration = self.duration()
-        notes = [self.description] if self.description else []
         legs = (
             [(leg.sport, leg.steps) for leg in self.segments]
             if self.segments
@@ -457,6 +547,20 @@ class CreateWorkoutSpec(Input):
                     else [create_interval_step(duration, next(orders))],
                 )
             )
+        return segments
+
+    def workout(self, catalog: SportCatalog | None = None) -> BaseWorkout:
+        if catalog is None:
+            catalog = SportCatalog(
+                workoutSportTypes=[
+                    WorkoutSport(sportTypeId=1, sportTypeKey="running", displayOrder=1)
+                ]
+            )
+        sport = "multi_sport" if self.segments else self.sport or "running"
+        top = catalog.resolve(sport)
+        duration = self.duration()
+        notes = [self.description] if self.description else []
+        segments = self._build_segments(catalog, sport, duration, notes)
         workout = BaseWorkout(
             workoutName=self.name,
             sportType=top.model_dump(exclude_none=True),

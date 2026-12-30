@@ -1,12 +1,12 @@
 """Phase 2 MCP schemas and read-only operations."""
 
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from training_hub_mcp.adapters.benchmarks import StrengthBenchmark, read_benchmarks
 from training_hub_mcp.adapters.events import (
@@ -25,6 +25,7 @@ from training_hub_mcp.models import (
     ScheduledWorkout,
     WorkoutDocument,
 )
+from training_hub_mcp.strength import ExercisePage, search
 
 READ_ONLY = ToolAnnotations(
     read_only_hint=True, destructive_hint=False, idempotent_hint=True
@@ -36,7 +37,113 @@ def check_dates(start: date, end: date) -> None:
         raise ToolError("invalid_date_range")
 
 
+type Filter = Annotated[str, Field(min_length=1, max_length=100, pattern=r"\S")]
+
+
+class StepGuide(BaseModel):
+    sport: Literal["strength_training"]
+    rules: list[str]
+    create_workout_spec: dict[str, object]
+    edit_workout_spec: dict[str, object]
+
+
 def register(server: FastMCP, adapter: GarminAdapter) -> None:
+    @server.tool(annotations=READ_ONLY)
+    async def garmin_search_strength_exercises(
+        name: Filter | None = None,
+        category: Filter | None = None,
+        equipment: Filter | None = None,
+        muscle_group: Filter | None = None,
+        start: Annotated[int, Field(ge=0)] = 0,
+        limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    ) -> ExercisePage:
+        """Search the pinned Garmin exercise catalog. Name matches part of a name or ID.
+        Other filters match exact keys ignoring case and separators. Muscle matches
+        primary or secondary. Use next_start to page. Copy BOTH category and exercise
+        into a strength step. Empty equipment metadata is inconclusive.
+        """
+        return search(name, category, equipment, muscle_group, start, limit)
+
+    @server.tool(annotations=READ_ONLY)
+    async def garmin_get_workout_step_schema(
+        sport: Literal["strength_training"] = "strength_training",
+    ) -> StepGuide:
+        """Get strength_training creation and step-edit examples and load rules.
+        Use when a client abbreviates the nested workout_spec schema.
+        """
+        return StepGuide(
+            sport=sport,
+            rules=[
+                "Pass the example as workout_spec and supply a fresh request_id "
+                "UUID. Reuse it on retry.",
+                "Use garmin_create_workout_template or add date_ymd to "
+                "garmin_create_and_schedule_workout.",
+                "Use garmin_search_strength_exercises for category + exercise. "
+                "Exercise kind maps to interval.",
+                "Kinds: warmup, exercise, interval, rest, recovery, cooldown, "
+                "other. Use description for notes.",
+                "Choose one ending: reps, seconds, calories, heart_rate_bpm or "
+                "lap_button=true. No reps or loads on rest.",
+                "Supply duration_seconds as an estimate if any ending is not "
+                "time. Repeat with repetitions + steps; optional skip_last_rest.",
+                "Choose weight {mode:manual, value, unit:lb or kg}, "
+                "{mode:bodyweight}, {mode:verbal, text}, or weight_kg. Bodyweight "
+                "and verbal use notes. Specify per hand or total in notes.",
+                "Alternatively use benchmark_load {benchmark_key, percentage} "
+                "with a linked, set max from garmin_list_strength_benchmarks.",
+                "Read garmin_get_workout_template for stepOrder. Edit a repeat "
+                "child to change every round. Replace steps for different sets.",
+                "Add workout_id to garmin_edit_workout_template for ALL dates. "
+                "For one date use garmin_edit_scheduled_workout with schedule_id, "
+                "date_ymd and preview first. Null weight clears the load.",
+            ],
+            create_workout_spec={
+                "name": "Full body",
+                "sport": sport,
+                "duration_seconds": 720,
+                "steps": [
+                    {
+                        "kind": "warmup",
+                        "seconds": 180,
+                        "description": "Gentle mobility",
+                    },
+                    {
+                        "repetitions": 2,
+                        "steps": [
+                            {
+                                "kind": "exercise",
+                                "category": "BENCH_PRESS",
+                                "exercise": "DUMBBELL_BENCH_PRESS",
+                                "reps": 10,
+                                "weight": {"mode": "manual", "value": 20, "unit": "lb"},
+                                "description": "20 lb per hand",
+                            },
+                            {"kind": "rest", "seconds": 60},
+                            {
+                                "category": "PLANK",
+                                "exercise": "PLANK",
+                                "seconds": 30,
+                                "weight": {"mode": "bodyweight"},
+                            },
+                            {"kind": "rest", "seconds": 60},
+                        ],
+                    },
+                    {"kind": "cooldown", "seconds": 120},
+                ],
+            },
+            edit_workout_spec={
+                "duration_seconds": 720,
+                "step_edits": [
+                    {
+                        "step_order": 3,
+                        "reps": 8,
+                        "weight": {"mode": "manual", "value": 10, "unit": "kg"},
+                        "description": "10 kg per hand",
+                    }
+                ],
+            },
+        )
+
     @server.tool(annotations=READ_ONLY)
     async def garmin_list_calendar_events(
         start_date: date, end_date: date
@@ -83,7 +190,9 @@ def register(server: FastMCP, adapter: GarminAdapter) -> None:
     ) -> WorkoutDocument:
         """Read the full saved Garmin workout by library workout_id, including steps,
         repeats, notes, targets and provider metadata. Use the workout_id from
-        calendar or library results.
+        calendar or library results. This is the current template. Compare
+        garmin_get_strength_prescription for the original. Use exerciseName as
+        exercise with category and stepOrder as step_order when editing.
         """
         return await adapter.workout(workout_id)
 
@@ -125,7 +234,11 @@ def register(server: FastMCP, adapter: GarminAdapter) -> None:
     async def garmin_get_activity_details(
         activity_id: Annotated[int, Field(gt=0)],
     ) -> ActivityDetails:
-        """Read an activity summary and its exercise sets for strength training."""
+        """Read fresh Garmin activity data including actual strength sets and rests.
+        Preserve candidate probabilities and missing loads. Use linked workout IDs
+        with garmin_get_strength_prescription and garmin_get_workout_template.
+        Never substitute a planned value or assume a step index equals stepOrder.
+        """
         return await adapter.details(activity_id)
 
     @server.tool(annotations=READ_ONLY)

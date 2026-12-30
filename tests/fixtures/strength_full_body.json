@@ -1,0 +1,28 @@
+{
+  "name": "MC | Full Body Strength",
+  "sport": "strength_training",
+  "duration_seconds": 2400,
+  "steps": [
+    {"kind": "warmup", "seconds": 300, "description": "Gentle mobility and shoulder preparation."},
+    {"repetitions": 2, "steps": [
+      {"kind": "exercise", "category": "SQUAT", "exercise": "GOBLET_SQUAT", "reps": 10, "weight": {"mode": "manual", "value": 12, "unit": "kg"}},
+      {"kind": "rest", "seconds": 45},
+      {"category": "CALF_RAISE", "exercise": "STANDING_CALF_RAISE", "reps": 12, "weight": {"mode": "bodyweight"}},
+      {"category": "HIP_RAISE", "exercise": "HIP_RAISE", "reps": 10, "description": "Glute bridges. Pause at the top."},
+      {"kind": "rest", "seconds": 60}
+    ]},
+    {"category": "PUSH_UP", "exercise": "PUSH_UP", "reps": 8, "weight": {"mode": "bodyweight"}},
+    {"kind": "rest", "seconds": 60},
+    {"category": "BENCH_PRESS", "exercise": "DUMBBELL_BENCH_PRESS", "reps": 10, "weight": {"mode": "manual", "value": 20, "unit": "lb"}, "description": "20 lb per hand. Controlled descent."},
+    {"kind": "rest", "seconds": 60},
+    {"category": "BENCH_PRESS", "exercise": "DUMBBELL_BENCH_PRESS", "reps": 8, "weight": {"mode": "manual", "value": 25, "unit": "lb"}, "description": "25 lb per hand."},
+    {"category": "ROW", "exercise": "DUMBBELL_ROW", "reps": 8, "weight": {"mode": "verbal", "text": "One light dumbbell"}, "description": "Eight per side."},
+    {"kind": "rest", "seconds": 60},
+    {"category": "PULL_UP", "exercise": "PULL_UP", "reps": 4, "weight": {"mode": "bodyweight"}},
+    {"kind": "rest", "seconds": 90},
+    {"category": "DEADLIFT", "exercise": "BARBELL_DEADLIFT", "reps": 5, "weight_kg": 40, "description": "Total including bar."},
+    {"kind": "rest", "seconds": 90},
+    {"category": "PLANK", "exercise": "PLANK", "seconds": 30, "description": "Maintain a neutral spine."},
+    {"kind": "cooldown", "seconds": 180}
+  ]
+}

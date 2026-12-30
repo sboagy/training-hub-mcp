@@ -37,7 +37,7 @@ class BenchmarkLoad(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     benchmark_key: Annotated[str, Field(min_length=1)]
-    percentage: Annotated[float, Field(gt=0, le=200, allow_inf_nan=False)]
+    percentage: Annotated[float, Field(strict=True, gt=0, le=200, allow_inf_nan=False)]
 
 
 def read_benchmarks(client: GarminWrites) -> list[StrengthBenchmark]:
@@ -48,14 +48,30 @@ def read_benchmarks(client: GarminWrites) -> list[StrengthBenchmark]:
     )
 
 
-def check_benchmarks(client: GarminWrites, keys: Iterable[str]) -> None:
-    requested = set(keys)
-    if requested and requested.difference(
-        b.benchmarkKey for b in read_benchmarks(client)
-    ):
-        raise ToolError(
-            "unknown_strength_benchmark_use_garmin_list_strength_benchmarks"
-        )
+def check_benchmarks(
+    client: GarminWrites, links: Iterable[tuple[str, str, str]]
+) -> None:
+    requested = set(links)
+    if not requested:
+        return
+    available = read_benchmarks(client)
+    for name, category, exercise in requested:
+        matches = [b for b in available if b.benchmarkKey == name]
+        if len(matches) != 1:
+            raise ToolError(
+                "unknown_strength_benchmark_use_garmin_list_strength_benchmarks"
+            )
+        record = matches[0]
+        if not record.oneRepMax or record.oneRepMax <= 0:
+            raise ToolError("unset_one_rep_max_use_manual_weight_or_set_benchmark")
+        if (category, exercise) != (
+            record.benchmarkCategoryKey,
+            record.benchmarkKey,
+        ) and not any(
+            link.get("categoryKey") == category and link.get("exerciseKey") == exercise
+            for link in record.linkedBenchmarkExercises or []
+        ):
+            raise ToolError("exercise_not_linked_to_strength_benchmark")
 
 
 class BenchmarkValue(BaseModel):

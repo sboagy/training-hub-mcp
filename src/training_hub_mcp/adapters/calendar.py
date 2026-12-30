@@ -10,11 +10,16 @@ from garminconnect.exceptions import GarminConnectNotFoundError
 from garminconnect.workout import BaseWorkout
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
-from training_hub_mcp.adapters.benchmarks import check_benchmarks
 from training_hub_mcp.adapters.garmin import GarminReads, GarminWrites, read_calendar
 from training_hub_mcp.adapters.run_template import CreateWorkoutSpec, Name, SportCatalog
+from training_hub_mcp.adapters.strength_workout import (
+    WORKOUT_DOCUMENT,
+    prescription_json,
+    validate_strength,
+    verify_prescription,
+)
 from training_hub_mcp.models import ScheduledWorkout
-from training_hub_mcp.state import CalendarState
+from training_hub_mcp.state import CalendarState, CreatedSchedule
 
 
 class RunSpec(BaseModel):
@@ -80,14 +85,32 @@ class CalendarEditor:
 
     @staticmethod
     def build_template(client: GarminWrites, spec: RunSpec | CreateWorkoutSpec) -> str:
-        if isinstance(spec, CreateWorkoutSpec):
-            check_benchmarks(client, spec.benchmark_keys())
         if isinstance(spec, CreateWorkoutSpec) and (spec.sport or spec.segments):
             catalog = SportCatalog.model_validate(client.get_workout_types())
             workout = spec.workout(catalog)
         else:
             workout = spec.workout()
-        return workout.model_dump_json(exclude_none=True)
+        payload = workout.model_dump_json(exclude_none=True)
+        validate_strength(client, WORKOUT_DOCUMENT.validate_json(payload))
+        return payload
+
+    def verify_upload(
+        self, client: GarminWrites, request: UUID, wid: int, *, schedule: bool
+    ) -> None:
+        expected = self.state.pending_plan(request, wid)
+        if not expected:
+            if schedule:
+                raise ToolError("occurrence_unavailable")
+            return
+        # A failed read is safe to retry. A confirmed mismatch stops this request.
+        actual = client.get_workout_by_id(wid)
+        try:
+            verify_prescription(expected, actual, wid)
+        except ToolError:
+            if schedule:
+                self.state.reject_upload(request, wid)
+            raise
+        self.state.confirm_upload(request, wid, schedule=schedule)
 
     def delete_template(self, client: GarminWrites, workout_id: int) -> None:
         with self.state.template_deletion(workout_id):
@@ -106,11 +129,26 @@ class CalendarEditor:
     ) -> TemplateRef:
         intent = sha256(spec.model_dump_json(exclude_none=True).encode()).hexdigest()
         document = self.build_template(client, spec)
+        plan = prescription_json(document)
         existing = self.state.begin_template(request, intent)
         if existing is None:
             existing = Uploaded.model_validate(client.upload_workout(document)).id
-            self.state.finish_template(request, existing)
+            self.state.finish_template(request, existing, plan)
+        if plan:
+            self.verify_upload(client, request, existing, schedule=False)
         return TemplateRef(workout_id=existing)
+
+    def _resume_schedule(
+        self, client: GarminWrites, request: UUID, day: date, previous: CreatedSchedule
+    ) -> ScheduledWorkout:
+        entry = self.entry(client, previous.schedule_id)
+        if entry.workout_id != previous.workout_id:
+            raise ToolError("calendar_conflict")
+        if previous.verifying:
+            if entry.day != day:
+                raise ToolError("calendar_conflict")
+            self.state.verified(request)
+        return entry
 
     def schedule(
         self,
@@ -130,22 +168,21 @@ class CalendarEditor:
             if isinstance(template, int)
             else self.build_template(client, template)
         )
+        plan = prescription_json(document)
         previous = self.state.begin_create(request, intent, day)
-        if previous is not None:
-            entry = self.entry(client, previous.schedule_id)
-            if entry.workout_id != previous.workout_id:
-                raise ToolError("calendar_conflict")
-            if previous.verifying:
-                if entry.day != day:
-                    raise ToolError("calendar_conflict")
-                self.state.verified(request)
-            return entry
-        workout_id = (
-            document
-            if isinstance(document, int)
-            else Uploaded.model_validate(client.upload_workout(document)).id
-        )
-        self.state.uploaded(request, workout_id)
+        if isinstance(previous, CreatedSchedule):
+            return self._resume_schedule(client, request, day, previous)
+        if previous is None:
+            workout_id = (
+                document
+                if isinstance(document, int)
+                else Uploaded.model_validate(client.upload_workout(document)).id
+            )
+            self.state.uploaded(request, workout_id, plan)
+        else:
+            workout_id = previous.workout_id
+        if previous is not None or plan:
+            self.verify_upload(client, request, workout_id, schedule=True)
         result = client.schedule_workout(workout_id, day.isoformat())
         schedule_id = ScheduleID.model_validate(result).id
         self.state.scheduled(request, schedule_id)
