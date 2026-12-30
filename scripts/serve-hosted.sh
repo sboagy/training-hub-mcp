@@ -2,14 +2,10 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-if [[ ! -f .env.hosted ]]; then
-	echo 'Create .env.hosted in the repository root as shown in the Google sign-in section of the README.' >&2
-	exit 1
-fi
-# Local shell settings owned by the operator.
-# shellcheck source=/dev/null
-source ./.env.hosted
-: "${MCP_PUBLIC_URL:?Set MCP_PUBLIC_URL in .env.hosted to the HTTPS tunnel origin.}"
+# shellcheck source=scripts/load-settings.sh
+source scripts/load-settings.sh
+load_settings hosted
+: "${MCP_PUBLIC_URL:?Export the HTTPS tunnel origin or configure .env.hosted.template.}"
 
 export MCP_PUBLIC_URL
 export MCP_AUTH_MODE=hosted

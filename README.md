@@ -1,6 +1,9 @@
 # Training Hub MCP
 
-For production setup, release updates, and recovery, see the [DigitalOcean operator runbook](deploy/README.md).
+For production setup and recovery, see the [DigitalOcean operator runbook](deploy/README.md).
+For a [routine update](deploy/README.md#routine-image-update), run
+`scripts/publish-release.sh` then `scripts/deploy-production.sh` on the approved commit.
+Deployment reads `.env.production.template` directly in any worktree. Use `--provision` only for deliberate full-stack changes.
 
 Training Hub provides Garmin readings to a coach in regular Gemini chat or ChatGPT through a Streamable HTTP MCP connection. The read-only tools expose scheduled workouts, daily readiness, activity search, activity details with strength sets, and scale measurements. The coach's Stryd MCP connection is separate. The [architecture plan](docs/development/plans/001-initial-architecture-and-deployment.md) covers subsequent phases.
 
@@ -23,7 +26,7 @@ Connect Inspector to `http://127.0.0.1:8000/mcp` using Streamable HTTP and the c
 
 Use `garmin_get_calendar(start_date, end_date)` to read scheduled workouts for an inclusive date range. It returns the scheduled dates, names, sports and available workout and schedule IDs.
 
-With the occurrence journal enabled, set `MCP_ATHLETE_TIMEZONE` to your IANA time zone (for example, `America/New_York`) in the hosted launcher's `.env.hosted` and restart the server. This exposes the read-only `garmin_list_due_runs()` tool. It lists runs scheduled through Training Hub from today through the thirteenth day after today, using the athlete's calendar dates. Each result includes a stable occurrence ID and its current Garmin schedule. Listing runs leaves both calendars untouched.
+With the occurrence journal enabled, set `MCP_ATHLETE_TIMEZONE` to your IANA time zone (for example, `America/New_York`) in the Mac launch environment and restart the server. This exposes the read-only `garmin_list_due_runs()` tool. It lists runs scheduled through Training Hub from today through the thirteenth day after today, using the athlete's calendar dates. Each result includes a stable occurrence ID and its current Garmin schedule. Listing runs leaves both calendars untouched.
 
 With the occurrence journal enabled, `list_workout_handoffs()` lets a fresh chat recover outstanding requests, their original Garmin schedule IDs and the last mirror observation. An empty list means the journal has no pending handoffs. In the synthetic Docker profile, the worker checks Garmin on startup, after a report, and periodically. It removes the original only after matching and reserving one standalone mirror. The coach can call `reconcile_workout_handoff` to recheck immediately or `resolve_workout_handoff` to record an athlete-confirmed completion, missed workout, or cancellation. Resolving an outcome changes the journal only. The hosted tool reads the journal without contacting either provider.
 
@@ -34,10 +37,10 @@ The athlete links Training Hub from the chat client's connected-app settings. Th
 1. Set up a stable HTTPS origin for the test tunnel. Forward the entire origin, including OAuth metadata and callbacks, to `127.0.0.1:8000`. Preserve the external Host header and disable request/header logging at the proxy.
 2. Register a **Web application** in Google Auth Platform. Add the exact `https://<public-host>/auth/callback` to its authorized redirects. If the consent configuration is in testing, add the owner's Google account as a test user.
 3. Populate the vault items referenced in `.env.template`. The owner subject is the stable `sub` from the owner's Google identity. Use an identity token obtained in a trusted Google sign-in for that account to read this claim locally. Keep tokens and claims out of chat, tickets and online decoders. Store a random signing secret of at least 32 characters and a separate Fernet key (32 random bytes encoded as URL-safe base64) in the vault.
-4. For a first run on macOS, create `.env.hosted` in the repository root next to `.env.template`. Start with just your tunnel’s HTTPS origin.
+4. On macOS, the launcher reads [.env.hosted.template](.env.hosted.template) directly. Supply the tunnel origin via a vault reference in the template or export it in the launching terminal. Nonempty exports take precedence. If migrating from a private settings file, supply the settings you want to retain this way before restarting. The default is synthetic Garmin with calendar writes disabled.
 
    ```sh
-   MCP_PUBLIC_URL='https://your-tunnel.example'
+   export MCP_PUBLIC_URL='https://your-tunnel.example'
    ```
 
 5. With the tunnel running, start the synthetic Training Hub server from the repository root:
@@ -52,13 +55,13 @@ The athlete links Training Hub from the chat client's connected-app settings. Th
 
 For acceptance, test ChatGPT first, then the standalone Gemini web app. In each linked client, list the five Garmin tools and request readiness for **2000-01-02**. Expected synthetic values include 27,000 seconds of sleep and 125 active kcal. Restart the service with the same state and keys and repeat the call. Record pass/fail only. Close the test tunnel and remove its Google callback when retiring the endpoint.
 
-To switch the linked clients to live data on the Mac, first complete the local Garmin login below. Set `GARMIN_SOURCE=live` in the private `.env.hosted` file and restart `./scripts/serve-hosted.sh` with the same public URL and OAuth state. The launcher uses the Garmin session in `~/Library/Application Support/training-hub-mcp/garmin` by default. Set `GARMIN_SOURCE=synthetic` and restart to switch back.
+To switch the linked clients to live data on the Mac, first complete the local Garmin login below. Export `GARMIN_SOURCE=live` and restart `./scripts/serve-hosted.sh` with the same public URL and OAuth state. The launcher uses the Garmin session in `~/Library/Application Support/training-hub-mcp/garmin` by default. Set `GARMIN_SOURCE=synthetic` and restart to switch back.
 
 ### Cronometer daily nutrition and biometrics
 
 Training Hub can read two CSV files exported by the owner. In Cronometer on the web, open **More → Account → Account Data → Export Data**. Choose the same date range for **Daily Nutrition** and **Biometrics**. Use an English-language export and keep the files as `dailysummary.csv` and `biometrics.csv` in a private directory outside the checkout. The tools reflect the most recently supplied files. To refresh them, replace the files after each export. [Cronometer export settings](https://support.cronometer.com/hc/en-us/articles/360018760151-Account-Settings)
 
-Set `CRONOMETER_EXPORT_DIR` to the absolute directory in the server environment. For local Docker, mount the directory read-only and set the variable to its path inside the container. The synthetic Docker smoke profile already includes two example exports. For the Mac hosted launcher, setting this variable in `.env.hosted` and restarting grants existing authorized readers access to the exported data. Leave both Cronometer directory settings unset to keep the tools off that endpoint.
+Set `CRONOMETER_EXPORT_DIR` to the absolute directory in the server environment. For local Docker, mount the directory read-only and set the variable to its path inside the container. The synthetic Docker smoke profile already includes two example exports. For the Mac hosted launcher, exporting this variable and restarting grants existing authorized readers access to the exported data. Leave both Cronometer directory settings unset to keep the tools off that endpoint.
 
 - `cronometer_get_daily_nutrition(start_date, end_date)` returns daily energy in kcal and protein, total carbohydrates, fat and fiber in grams. It uses the daily total when diary groups are included. Servings-only exports can lack nutrient columns.
 - `cronometer_get_biometrics(start_date, end_date)` returns individual entries with their recorded units and optional local time. Both tools use inclusive dates. A missing amount is `null`. A date with no exported records returns an empty list when queried alone.
@@ -77,7 +80,7 @@ Each live dataset refreshes on demand. A query needing recent data refreshes the
 
 ### Give a hosted connector calendar write access
 
-On the Mac, set `MCP_CALENDAR_WRITES=true` in the existing private `.env.hosted` file and restart `./scripts/serve-hosted.sh`. Existing read-only registrations and tokens keep their permissions. The switch makes write access available for new authorizations. Google still receives only the `openid` scope.
+On the Mac, export `MCP_CALENDAR_WRITES=true` and restart `./scripts/serve-hosted.sh`. Existing read-only registrations and tokens keep their permissions. The switch makes write access available for new authorizations. Google still receives only the `openid` scope.
 
 1. Add a fresh Training Hub connector registration for the same MCP URL. In a client with a scope field, request `openid training:calendar:write`. A new registration that omits scopes receives both by default when the switch is on. A client that explicitly requests only `openid` gets read access.
 2. On the Training Hub consent page, select **Allow calendar changes**, **Continue with read-only access**, or **Deny**. Complete Google sign-in. Choosing read-only starts a fresh read-only consent request for the same connector.

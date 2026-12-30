@@ -57,8 +57,13 @@ elif [[ ! -r $DEPLOY_STATE/droplet-id && ! -r $DEPLOY_STATE/creation-requested ]
 	echo 'Existing Droplet requires operator verification. Save its verified ID in DEPLOY_STATE/droplet-id to adopt it.' >&2
 	exit 1
 fi
-[[ $ids =~ ^[0-9]+$ ]]
-if [[ -f $DEPLOY_STATE/droplet-id ]]; then [[ $(cat "$DEPLOY_STATE/droplet-id") == "$ids" ]]; fi
+[[ $ids =~ ^[0-9]+$ ]] || {
+	echo 'Invalid Droplet ID.' >&2; exit 1
+}
+if [[ -f $DEPLOY_STATE/droplet-id && $(cat "$DEPLOY_STATE/droplet-id") != "$ids" ]]; then
+	echo 'Droplet ID differs from saved deployment state.' >&2
+	exit 1
+fi
 if [[ $DO_PROJECT != default ]]; then
 	doctl projects resources list "$DO_PROJECT" --format URN --no-header | grep -Fx "do:droplet:$ids" >/dev/null
 fi

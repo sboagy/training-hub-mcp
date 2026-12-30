@@ -2,9 +2,60 @@
 
 The operator runs these commands on the Mac. Docker runs the application as UID 65532 on the Ubuntu VM. Caddy handles HTTPS and forwards to loopback. DigitalOcean's firewall permits public HTTP and HTTPS and limits SSH to the operator's current public IPv4 address.
 
+## Routine image update
+
+Deployment reads [the production template](../.env.production.template) directly.
+Every worktree uses the same template and the same verified SSH host key on
+the operator Mac. There is no per-checkout configuration or release file to copy.
+The current public hostname and IP are temporary defaults in the template.
+`DEPLOY_STATE` defaults to
+`~/Library/Application Support/training-hub-mcp/production-deploy`. Export an
+absolute path if you keep the verified `known_hosts` file elsewhere.
+
+Use literal `KEY=value` lines without quotes or shell expansion. Spaces within
+values are preserved. Nonempty exported variables take precedence. To move a
+setting into the vault, replace its value with a reference such as
+`MCP_DOMAIN=op://Training-Hub-MCP/Production/domain` once that field exists.
+The operator's launcher resolves only the settings needed for the selected mode.
+Keep credentials out of the template. Secret fields ending in `_REF` retain
+their references until provisioning needs the corresponding secret.
+
+For each approved application release, run these commands on the Mac.
+
+```bash
+scripts/publish-release.sh
+scripts/deploy-production.sh
+```
+
+Publishing requires a clean checkout at the tip of `origin/main` and GitHub CLI
+authentication. The manual GitHub Actions workflow builds and tests Linux AMD64
+and ARM64 images with synthetic MCP data, then publishes the verified image index
+to GHCR. Both commands need authenticated GitHub CLI access.
+
+If the commit is already published, run only `scripts/deploy-production.sh`.
+It uses `gh` and `jq` to find the latest `release.yml` run for the exact checkout
+commit on `main`. It requires success and a single Training Hub image digest
+in the run log. Missing or expired logs, an unsuccessful run, or a conflicting
+exported `MCP_RELEASE_IMAGE` stop deployment before SSH. To inspect the digest
+without deploying, run `bash scripts/release-image.sh`.
+
+The default deploy checks DNS, the pinned SSH host key and the existing
+`training_hub_hub` service's public URL. It updates only the service image,
+preserving the running configuration, calendar write policy, secrets and mounts.
+It skips the update when the digest already matches. Both paths check service
+health, OAuth discovery and the HTTP 401 challenge. Allow for a brief interruption
+on the single node. The current public defaults require no local Docker engine,
+DigitalOcean API token or 1Password CLI for routine updates. SSH still requires your configured key.
+If the service is missing or locked, investigate before attempting provisioning.
+
 ## Provision and verify the VM
 
-Export `DO_SSH_KEY_ID`, `OPERATOR_IPV4` and `DEPLOY_STATE` (a private absolute directory outside the checkout). Set `DIGITALOCEAN_ACCESS_TOKEN` locally using `op read` with the selected token reference. The default project needs no project-list permission. For a named project, set `DO_PROJECT` to its UUID and grant read access to its resource list.
+Use this path only for initial setup or deliberate infrastructure, stack or
+secret changes. Review the backup procedure before a migration. For standalone
+`scripts/provision-production.sh`, export `DO_SSH_KEY_ID`, `OPERATOR_IPV4` and
+`DEPLOY_STATE` (a private absolute directory outside the checkout). Authenticate
+`doctl` locally. The default project needs no project-list permission. For a
+named project, set `DO_PROJECT` to its UUID and grant read access to its resource list.
 
 Run `scripts/provision-production.sh` to create or reuse the SFO3 Basic Droplet with weekly backups. The script checks the deployment name, tag, firewall and locally saved Droplet ID. A saved creation request with no matching Droplet requires checking the control panel before retrying. If your network changes, update the operator SSH rule to the new address. The VM can be prepared before choosing a public hostname.
 
@@ -17,12 +68,12 @@ ssh-keygen -lf "$DEPLOY_STATE/candidate_host_key"
 
 After an exact match, copy the candidate to `$DEPLOY_STATE/known_hosts`. Ensure your SSH client offers the private key corresponding to the public key selected for the Droplet.
 
-## Release and deploy
+## Configure or replace the full stack
 
-1. From the clean, approved commit on `origin/main`, run `scripts/publish-release.sh` on the Mac with GitHub CLI signed in. The manually dispatched release runs synthetic MCP tests on native Linux ARM64 and AMD64 runners, pushes both tested variants to GitHub Container Registry and prints the verified image index as `MCP_RELEASE_IMAGE`. Only the release jobs receive package-write permission. The Droplet must have pull access to the package.
+1. Publish the release as above. The Droplet must have pull access to the package.
 2. Point the chosen hostname's DNS A record at the Droplet. Verify the hostname resolves to the intended address. Register `https://<hostname>/auth/callback` on the Google web OAuth client. Both coaching clients use `https://<hostname>/mcp`.
-3. Set `MCP_DOMAIN`, `MCP_RELEASE_IMAGE`, `MCP_ATHLETE_TIMEZONE`, `SECRET_VERSION` (e.g. `v1`) and `PROVIDER_KEY_REF`. The latter is a reference to a dedicated, base64-encoded random 32-byte key in the operator’s 1Password vault. Set `MCP_CALENDAR_WRITES=true` to offer the owner the existing opt-in write consent. The Google and OAuth storage secret references come from the tracked `.env.template`. Existing native Swarm secrets of the selected version are reused.
-4. Run `scripts/deploy-production.sh`. The script resumes provisioning, checks the pinned SSH key, sets up Docker and Caddy, creates missing Swarm secrets and starts the service. It waits for service convergence and checks public discovery and the anonymous 401 challenge. Reruns retain the existing application volume.
+3. Supply the provisioning variables above via exports or references in `.env.production.template`. Check `MCP_ATHLETE_TIMEZONE`, `SECRET_VERSION` (use the current version on redeploy), and `PROVIDER_KEY_REF` for the dedicated base64-encoded 32-byte provider wrapping key. The current `MCP_CALENDAR_WRITES=true` offers opt-in write consent. Use `false` to disable writes. The tracked `.env.template` supplies Google and OAuth secret references. To authenticate DigitalOcean via 1Password, set `DO_TOKEN_REF` to a vault reference. An exported `DIGITALOCEAN_ACCESS_TOKEN` takes precedence.
+4. Run `scripts/deploy-production.sh --provision` yourself in the operator terminal. This mode may invoke `op read`. It resumes provisioning, verifies DNS and SSH, sets up Docker and Caddy, reuses existing versioned Swarm secrets, creates missing ones and deploys the stack. It retains the application volume. Confirm the resulting IP matches `DROPLET_IP` before routine updates.
 5. After first bootstrap, use the verified SSH connection and run `docker swarm unlock-key` privately. Save the unlock key in your vault. After a daemon restart, use `docker swarm unlock` interactively. Keep the unlock key separate from the provider wrapping key.
 6. Run one-shot provider setup with the service container's UID and mounts. Use `garmin-login` with an interactive terminal, or stream a verified operator token store via stdin to `garmin-import`. The command validates the session and saves an encrypted envelope. For Cronometer, stream the JSON username/password pair from the approved operator vault item via stdin to `cronometer-login`. On an active service, schedule a maintenance interval for credential replacement and restart the service afterward. The host requires no 1Password credentials.
 7. Link Gemini and ChatGPT to the new hostname. Check an owner-authenticated read on both clients and confirm it survives service replacement. Keep the working Mac endpoint until production acceptance.

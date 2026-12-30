@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Source in zsh or Bash. Keep the caller's shell options unchanged.
+if [[ -n ${ZSH_VERSION-} && ${ZSH_EVAL_CONTEXT-} != *:file ]] ||
+	[[ -n ${BASH_VERSION-} && ${BASH_SOURCE[0]} == "$0" ]]; then
+	printf 'Use source scripts/token-prompt\n' >&2
+	exit 1
+fi
+
+if [[ $- == *x* || ! -t 0 ]]; then
+	printf 'Use an interactive terminal with shell tracing off.\n' >&2
+	return 1
+fi
+
+unset OP_SERVICE_ACCOUNT_TOKEN || return 1
+printf 'Paste the Training Hub service account token (hidden) and press Return. ' >&2
+if ! IFS= read -rs OP_SERVICE_ACCOUNT_TOKEN ||
+	[[ $OP_SERVICE_ACCOUNT_TOKEN != ops_?* || $OP_SERVICE_ACCOUNT_TOKEN == *[[:space:]]* ]]; then
+	unset OP_SERVICE_ACCOUNT_TOKEN
+	printf '\nCancelled or invalid token format. No token set.\n' >&2
+	return 1
+fi
+export OP_SERVICE_ACCOUNT_TOKEN
+printf '\nOP_SERVICE_ACCOUNT_TOKEN set for this shell and its child processes.\n' >&2
